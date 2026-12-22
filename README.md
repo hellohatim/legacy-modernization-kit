@@ -1,0 +1,67 @@
+# LMK — Legacy Modernization Kit
+
+An agent-driven framework that takes one or more legacy GitHub repositories, **reverse-engineers their
+specifications from every available source of truth** (code, data, runtime traffic, observability, tickets,
+docs), and then **rebuilds the application feature-by-feature on a modern stack with proven behavioural
+parity** — with the smallest possible amount of human (SME) time.
+
+```text
+ legacy repos ─┐
+ databases ────┤                                                                     ┌─► target app (React/NestJS/Mongo by default)
+ traffic/APM ──┼─► Evidence Graph ─► Specs (Spec Kit / OpenSpec / Kiro) ─► Design ─► Plan ─► Pilot ─► Feature Factory
+ logs ─────────┤         │                       │                          │                         │
+ tickets ──────┤         │                       └──► ONE consolidated SME Question Pack ◄────────────┘
+ docs/wiki ────┘         │
+                         └─► Golden E2E scripts recorded against LEGACY ──► replayed against TARGET ──► Parity score
+```
+
+## Core ideas
+
+| Idea | What it means in practice |
+|---|---|
+| **Evidence first** | Every spec statement cites evidence (file+line, table, trace, ticket) and carries a confidence score. |
+| **Legacy is the oracle** | Golden E2E scenarios are executed against the legacy app first; the same scenarios must pass against the target. |
+| **Assume and proceed** | Agents never block on a human. Every uncertainty becomes a question *with a default assumption*; work continues on the default. |
+| **One question pack** | Questions are deduplicated, auto-answered from evidence where possible, ranked, and sent to SMEs in a single batch. |
+| **Vertical slices** | Each feature is built end-to-end (UI → API → domain → data → integration → tests), starting with a *pilot* that extracts the project's blueprint and generates project-specific skills. |
+| **Everything as code** | Specs, diagrams, decisions, parity scenarios, and kit state live in git and are regenerated, never hand-maintained. |
+| **The kit learns** | Every run emits telemetry; a curator agent proposes kit improvements, validated against a benchmark of reference legacy apps. |
+
+## Documentation
+
+| # | Document | Covers |
+|---|---|---|
+| 01 | [Architecture](docs/01-architecture.md) | Principles, components, agent roster, runtime, workspace layout, traceability |
+| 02 | [Workflow](docs/02-workflow.md) | Phases P0–P11, gates, autonomy model, human touchpoints |
+| 03 | [Discovery & Evidence Graph](docs/03-discovery.md) | Connectors, knowledge graph, triangulation, feature/rule/RBAC/NFR extraction |
+| 04 | [Spec Model & Adapters](docs/04-spec-model.md) | Canonical spec model, Spec Kit / OpenSpec / Kiro / BMAD rendering |
+| 05 | [Question Broker](docs/05-question-broker.md) | How SME questions are minimized and consolidated |
+| 06 | [Parity Harness](docs/06-parity-harness.md) | Golden scripts, dual adapters, comparators, shared-DB isolation, scoring |
+| 07 | [Design, Plan, Pilot & Build](docs/07-design-plan-build.md) | Open design questions, foundation, pilot + blueprint, project skills, feature factory |
+| 08 | [Target Stacks & Data Strategy](docs/08-stacks-and-data.md) | Stack profiles, shared DB patterns, strangler-fig cutover |
+| 09 | [Human Artifacts](docs/09-human-artifacts.md) | Overview, RBAC, data model, C4, sequence, deployment and other diagrams |
+| 10 | [Operate & Self-Improve](docs/10-operate-and-improve.md) | Post-production bug fixing, kit feedback lifecycle |
+| 11 | [Implementation Roadmap](docs/11-roadmap.md) | How to build LMK itself, in increments, and open decisions |
+
+## Scaffold
+
+```text
+kit.config.example.yaml         # per-engagement configuration (sources, stack, thresholds, autonomy)
+workflow/pipeline.yaml          # phase graph: agents, inputs, outputs, gates
+schemas/                        # JSON Schemas: canonical spec model (feature), question, parity scenario
+templates/                      # Spec Kit spec extension, question pack, ADR, project skill, parity report
+stacks/                         # target stack profiles (react-nestjs-mongo is the default)
+agents/                         # agent role cards (prompts + tools + contracts)
+```
+
+## Quick start (target CLI experience)
+
+```bash
+lmk init --config kit.config.yaml            # P0: connect sources, verify read-only access
+lmk run --until questions                    # P1–P4: discover, characterize, design → emits ONE question pack
+lmk answer questions/pack-001.xlsx           # SME answers ingested; affected artifacts auto-invalidated
+lmk run --until release                      # P5–P8: plan, foundation, pilot, feature factory, parity
+lmk release --wave 1                         # P9: strangler cutover (human approval gate)
+lmk operate                                  # P10: incident → repro vs legacy → spec delta → fix
+lmk retro                                    # P11: kit self-improvement proposals
+```

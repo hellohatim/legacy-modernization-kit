@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lmk.dev/schemas/question.schema.json",
+  "title": "LMK Question",
+  "type": "object",
+  "required": ["id", "category", "sme_role", "question", "options", "default", "impact", "raised_by", "status"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^Q-[0-9]+$" },
+    "category": {
+      "enum": [
+        "feature-retirement", "feature-boundary", "business-rule", "legacy-bug-customer-facing", "legacy-bug-internal",
+        "rbac", "rbac-relaxation", "data-model", "data-retention", "regulatory-calculation", "integration",
+        "nfr", "ux", "architecture", "operations", "glossary"
+      ]
+    },
+    "sme_role": { "enum": ["business", "security", "data", "ops", "architecture"] },
+    "capability": { "type": "string" },
+    "question": { "type": "string" },
+    "context": { "type": "string", "description": "2-3 lines of plain-language background" },
+    "options": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["id", "label"],
+        "properties": {
+          "id": { "type": "string" },
+          "label": { "type": "string" },
+          "consequence": { "type": "string", "description": "What changes in the build if chosen" }
+        }
+      }
+    },
+    "default": {
+      "type": "object",
+      "required": ["option", "rationale", "confidence"],
+      "properties": {
+        "option": { "type": "string" },
+        "rationale": { "type": "string" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["ref", "summary"],
+        "properties": {
+          "ref": { "type": "string" },
+          "summary": { "type": "string" },
+          "excerpt": { "type": "string" }
+        }
+      }
+    },
+    "impact": { "enum": ["blocking", "high", "medium", "low"] },
+    "blast_radius": {
+      "type": "object",
+      "properties": {
+        "features": { "type": "array", "items": { "type": "string" } },
+        "rules": { "type": "array", "items": { "type": "string" } },
+        "scenarios": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "auto_resolution": {
+      "type": "object",
+      "properties": {
+        "probes_run": { "type": "array", "items": { "type": "string" } },
+        "result": { "enum": ["resolved", "inconclusive", "not-applicable"] }
+      }
+    },
+    "priority_score": { "type": "number" },
+    "duplicates": { "type": "array", "items": { "type": "string" } },
+    "raised_by": { "type": "string", "description": "Agent role and phase" },
+    "status": { "enum": ["open", "auto-resolved", "default-accepted", "queued", "in-pack", "answered", "default-confirmed", "default-overturned"] },
+    "pack": { "type": "string" },
+    "answer": {
+      "type": "object",
+      "properties": {
+        "option": { "type": "string" },
+        "comment": { "type": "string" },
+        "answered_by": { "type": "string" },
+        "answered_at": { "type": "string", "format": "date-time" }
+      }
+    }
+  }
+}

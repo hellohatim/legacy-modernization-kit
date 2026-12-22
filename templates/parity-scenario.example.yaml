@@ -1,0 +1,28 @@
+# Example golden scenario (schema: schemas/parity-scenario.schema.json)
+id: SCN-077
+feature: FEAT-012
+title: Underwriter approval above limit requires co-approval
+criticality: critical
+source: acceptance
+tags: [rule:BR-041, role:underwriter]
+fixtures:
+  dataset: loans-baseline-v3
+  clock: 2026-03-02T10:00:00Z
+  actors:
+    u1: { role: ROLE-underwriter, approval_limit: 10000, branch: B01 }
+steps:
+  - as: u1
+    do: loan.openApplication
+    with: { applicationRef: "$fixtures.app_12000" }
+    observe: [ui]
+  - as: u1
+    do: loan.approve
+    observe: [ui, api, data, side_effects, timing]
+expect:   # hints only; the recorded legacy oracle is authoritative
+  ui: { status_label: "Pending co-approval" }
+  data:
+    - entity: ENT-loan-application
+      where: { ref: "$fixtures.app_12000" }
+      equals: { status: PENDING_CO_APPROVAL }
+normalizers: [generated-ids, audit-timestamps]
+approved_deviations: []

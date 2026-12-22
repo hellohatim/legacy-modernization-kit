@@ -1,0 +1,100 @@
+# LMK engagement configuration. Copy to kit.config.yaml and fill in.
+# Secrets are always vault references (vault://, env://), never literals.
+
+engagement:
+  name: loan-origination-modernization
+  kit_version: 0.1.0
+  autonomy: L3-autonomous          # L3-autonomous | L2-supervised | L1-assisted
+
+agent_runtime:
+  provider: cursor-sdk             # cursor-sdk | claude-agent-sdk | openai-agents | codex
+  models:
+    default: claude-opus
+    bulk_extraction: claude-sonnet # cheaper model for high-volume extraction
+  max_parallel_agents: 6
+  budget:
+    per_feature_usd: 40
+    total_usd: 5000
+
+sources:
+  repos:
+    - url: https://github.com/acme/loan-web
+      branch: main
+      tech_packs: [java-struts, oracle-plsql]
+    - url: https://github.com/acme/loan-batch
+      branch: main
+      tech_packs: [java-spring-batch]
+  databases:
+    - id: loandb
+      kind: oracle
+      connection: vault://lmk/loandb-readonly
+      sampling: { max_rows_per_table: 5000, pii_masking: true }
+  runtime:
+    traffic_capture: { kind: har, path: s3://acme-lmk/har/ }
+    db_query_log: { kind: oracle-awr, connection: vault://lmk/loandb-readonly }
+  observability:
+    - { kind: datadog, api_key: vault://lmk/dd-api, app_key: vault://lmk/dd-app, services: [loan-web, loan-batch], lookback_days: 90 }
+    - { kind: splunk, url: https://splunk.acme.local, token: vault://lmk/splunk, index: loan_prod }
+  ticketing:
+    - { kind: jira, url: https://acme.atlassian.net, token: vault://lmk/jira, projects: [LN, LNOPS], lookback_years: 5 }
+  docs:
+    - { kind: confluence, url: https://acme.atlassian.net/wiki, token: vault://lmk/confluence, spaces: [LOANS] }
+  live_ui:
+    base_url: https://loan-uat.acme.local
+    login_profiles:                # one per role, used by the crawler and the legacy parity adapter
+      - { role: underwriter, credentials: vault://lmk/ui/underwriter }
+      - { role: branch-manager, credentials: vault://lmk/ui/branch-manager }
+  llm_data_policy:                 # which sources may be sent to the model provider
+    code: allowed
+    data_samples: masked-only
+    logs: masked-only
+    tickets: allowed
+
+scope:
+  include_capabilities: all
+  exclude_paths: ["**/legacy-admin-tools/**"]
+
+target:
+  stack: react-nestjs-mongo        # see stacks/
+  spec_format: spec-kit            # spec-kit | openspec | kiro | bmad (multiple allowed: [spec-kit, bmad])
+  data_strategy: shared            # shared | new-db-cdc | new-db-migration
+  auth_provider: keycloak
+  deploy_target: kubernetes
+  cloud: aws
+  repos:
+    mode: monorepo                 # monorepo | per-capability
+    url: https://github.com/acme/loan-next
+
+discovery:
+  confidence_threshold: 0.7
+  retirement_candidate_days: 365
+  source_weights: { runtime: 0.7, code: 0.6, data: 0.6, ui: 0.5, ticket: 0.4, docs: 0.3 }
+
+questions:
+  escalation_threshold: 1.5
+  always_ask: [feature-retirement, legacy-bug-customer-facing, rbac-relaxation, data-retention, regulatory-calculation]
+  pack_formats: [markdown, xlsx]
+  deadline_days: 5
+  silent_consent: true             # unanswered → default accepted (except always_ask)
+  sme_routing:
+    business: [jane.doe@acme.com]
+    security: [sec-arch@acme.com]
+    data: [dba-team@acme.com]
+    ops: [loan-ops@acme.com]
+
+parity:
+  environments:
+    legacy: { kind: legacy-lab, base_url: https://loan-parity.acme.local, snapshot: scripts/legacy-snapshot.sh, restore: scripts/legacy-restore.sh }
+    target: { kind: ephemeral-k8s }
+  thresholds:
+    critical: 1.0
+    overall_weighted: 0.98
+  performance_budget_factor: 1.2
+  max_fix_iterations: 5
+
+pilot:
+  selection: auto                  # auto | FEAT-xxx
+  skill_generation_min_occurrences: 3
+
+telemetry:
+  share_anonymized_with_kit: true

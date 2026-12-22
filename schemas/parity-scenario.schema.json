@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lmk.dev/schemas/parity-scenario.schema.json",
+  "title": "LMK Golden Parity Scenario",
+  "description": "Business-level scenario executed against legacy (to record the oracle) and target (to verify parity). Contains no selectors or URLs; per-app adapters implement the actions.",
+  "type": "object",
+  "required": ["id", "feature", "title", "fixtures", "steps"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^SCN-[0-9]+$" },
+    "feature": { "type": "string" },
+    "title": { "type": "string" },
+    "tags": { "type": "array", "items": { "type": "string" } },
+    "criticality": { "enum": ["critical", "high", "normal"], "default": "normal" },
+    "source": { "enum": ["acceptance", "journey", "ticket", "boundary", "batch", "integration", "incident"] },
+    "fixtures": {
+      "type": "object",
+      "properties": {
+        "dataset": { "type": "string" },
+        "clock": { "type": "string", "format": "date-time" },
+        "actors": { "type": "object", "additionalProperties": { "type": "object" } },
+        "stubs": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["do"],
+        "properties": {
+          "as": { "type": "string" },
+          "do": { "type": "string", "description": "Adapter action, e.g. loan.approve" },
+          "with": { "type": "object" },
+          "observe": { "type": "array", "items": { "enum": ["ui", "api", "data", "side_effects", "documents", "timing"] } }
+        }
+      }
+    },
+    "expect": {
+      "type": "object",
+      "description": "Optional agent-authored hints. The recorded legacy oracle is authoritative.",
+      "properties": {
+        "ui": { "type": "object" },
+        "data": { "type": "array", "items": { "type": "object" } },
+        "side_effects": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "normalizers": { "type": "array", "items": { "type": "string" } },
+    "approved_deviations": { "type": "array", "items": { "type": "string" } }
+  }
+}

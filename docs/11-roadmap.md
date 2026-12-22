@@ -1,0 +1,29 @@
+# 11 — Implementation Roadmap (building LMK itself)
+
+Build the kit in increments, each usable on its own and validated against the benchmark suite.
+
+| Increment | Scope | Validates |
+|---|---|---|
+| **M0 Skeleton** | CLI, config, orchestrator state machine, ledger, agent runtime adapter (one runtime), workspace layout | Phases can run, resume, and re-run stale items |
+| **M1 Discovery (code + DB)** | GitHub + one SQL connector, one tech pack (e.g. Java Spring MVC/Struts), evidence graph, feature clustering, CSM output, Spec Kit adapter | Feature recall/precision on 2 benchmark apps |
+| **M2 Parity core** | Scenario DSL, Playwright + API adapters, oracle recording, comparators/normalizers, snapshot/restore for one DB | Deterministic legacy recordings; self-parity (legacy vs legacy = 100%) |
+| **M3 Question Broker** | Question schema, dedupe, auto-resolution probes, scoring, Markdown + Excel packs, answer ingestion + invalidation | Simulated-SME benchmark: escalated count and overturn rate |
+| **M4 Build loop** | Default stack profile (react-nestjs-mongo) + shared-DB profile, foundation builder, feature builder loop, reviewer, parity judge | First benchmark app rebuilt with ≥ 95% parity |
+| **M5 Pilot & skills** | Pilot selection, blueprint extraction, project skill generation + validation | Reduced fix iterations / cost for features after the pilot |
+| **M6 Human artifacts** | Diagram generators, docs site, as-is/to-be views | SME review usability |
+| **M7 More sources** | Runtime traffic, OTel/APM, logs, tickets, docs, UI crawler; triangulation | Rule recall and confidence calibration improve |
+| **M8 Operate** | Incident triage, repro-vs-legacy, spec deltas (OpenSpec adapter), drift detection | MTTR on injected defects |
+| **M9 Self-improvement** | Telemetry aggregation, curator agent, benchmark gating, skill promotion | Kit score trend across releases |
+| **M10 Breadth** | More tech packs (COBOL, .NET, Oracle Forms, PHP), more stacks, Kiro/BMAD adapters, cloud-agent parallelism | Benchmark coverage |
+
+## Open decisions for the kit owner
+
+These are the choices this design leaves open; the design works with any option.
+
+1. **Agent runtime** — Cursor SDK (local + cloud agents for parallel feature builds) vs Claude Agent SDK vs
+   multi-runtime from day one.
+2. **Orchestrator engine** — Temporal (durable, heavier) vs LangGraph vs a custom state machine on git.
+3. **Graph store** — Neo4j vs embedded (Kùzu/SQLite) for zero-infra local runs.
+4. **First legacy tech pack** — which legacy platform is the first target engagement?
+5. **Default spec format** — Spec Kit (assumed) vs OpenSpec for brownfield deltas.
+6. **Packaging** — CLI + MCP server + Cursor/Claude plugin bundle (skills, agents, commands).

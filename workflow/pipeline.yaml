@@ -1,0 +1,144 @@
+# LMK phase graph, executed by the orchestrator.
+# gate.kind: auto (metric thresholds) | human (approval) | broker (question pack round-trip)
+# scope: app (once) | feature (fan-out per feature) | wave (fan-out per wave)
+
+version: 1
+phases:
+
+  - id: P0-intake
+    agents: [orchestrator]
+    scope: app
+    outputs: [evidence/reports/connection.md, evidence/reports/estate-sizing.md]
+    gate:
+      kind: auto
+      require: [all_mandatory_sources_reachable, readonly_verified]
+
+  - id: P1-discovery
+    needs: [P0-intake]
+    scope: app
+    steps:
+      - parallel:
+          - { agent: code-archaeologist, fan_out: repo }
+          - { agent: data-analyst, fan_out: database }
+          - { agent: runtime-analyst }
+          - { agent: ticket-doc-miner }
+          - { agent: ui-cartographer, fan_out: login_profile }
+      - { agent: feature-cartographer }
+      - { agent: spec-synthesizer, fan_out: feature }
+    outputs: [evidence/graph/, model/app.yaml, model/entities/, model/features/]
+    emits_questions: true
+    gate:
+      kind: auto
+      require:
+        entry_point_coverage: ">= 0.95"
+        features_with_confidence: "== 1.0"
+
+  - id: P2-characterization
+    needs: [P1-discovery]
+    scope: feature
+    steps:
+      - { agent: characterization-author }
+      - { action: record-oracle, runs: 3 }
+    outputs: [parity/scenarios/, parity/adapters/legacy/, parity/oracle/]
+    emits_questions: true
+    gate:
+      kind: auto
+      require:
+        features_with_scenarios: "== 1.0"
+        oracle_determinism: "== 1.0"
+
+  - id: P3-design
+    needs: [P1-discovery]
+    scope: app
+    steps:
+      - { agent: solution-architect }
+      - { agent: diagram-author }
+    outputs: [design/, design/adr/, docs-site/]
+    emits_questions: true
+    gate:
+      kind: auto
+      require: [all_features_mapped, all_adrs_have_default]
+
+  - id: P4-question-pack
+    needs: [P2-characterization, P3-design]
+    scope: app
+    agents: [question-broker]
+    outputs: [questions/packs/]
+    gate:
+      kind: broker
+      on_answer: propagate_and_rerun_stale
+
+  - id: P5-plan
+    needs: [P4-question-pack]
+    scope: app
+    agents: [planner]
+    outputs: [plan/, specs/, .specify/memory/constitution.md]
+    gate:
+      kind: auto
+      require: [task_graph_acyclic, tasks_traced_to_spec]
+
+  - id: P6-foundation-pilot
+    needs: [P5-plan]
+    scope: app
+    steps:
+      - { agent: foundation-builder }
+      - { agent: feature-builder, feature: "${pilot.feature}" }
+      - { agent: parity-judge, feature: "${pilot.feature}" }
+      - { agent: blueprint-extractor }
+      - { action: validate-project-skills }
+    outputs: [target/, design/blueprint.md, skills/project/]
+    gate:
+      kind: auto
+      require:
+        pilot_parity: "== 1.0"
+        project_skills_validated: true
+
+  - id: P7-feature-factory
+    needs: [P6-foundation-pilot]
+    scope: wave
+    fan_out: feature
+    concurrency: "${agent_runtime.max_parallel_agents}"
+    isolation: git-worktree
+    loop:
+      steps:
+        - { agent: feature-builder }
+        - { agent: parity-judge }
+        - { agent: reviewer }
+      until: feature_done
+      max_iterations: "${parity.max_fix_iterations}"
+      on_exhausted: park_and_escalate
+
+  - id: P8-parity
+    needs: [P7-feature-factory]
+    scope: wave
+    agents: [parity-judge]
+    outputs: [parity/reports/]
+    emits_questions: true
+    gate:
+      kind: auto
+      require:
+        critical_parity: ">= ${parity.thresholds.critical}"
+        weighted_parity: ">= ${parity.thresholds.overall_weighted}"
+        unclassified_diffs: "== 0"
+
+  - id: P9-release
+    needs: [P8-parity]
+    scope: wave
+    agents: [release-manager]
+    steps:
+      - { action: shadow-traffic, duration: 72h }
+      - { action: canary, steps: [5, 25, 50, 100] }
+    gate:
+      kind: human
+      approvers: [release-owner]
+
+  - id: P10-operate
+    needs: [P9-release]
+    scope: app
+    trigger: [incident, ticket, alert, schedule:drift-check]
+    agents: [incident-fixer, parity-judge, reviewer]
+
+  - id: P11-retro
+    trigger: [phase_completed, wave_completed, engagement_closed]
+    agents: [kit-curator]
+    outputs: [.lmk/retro/]

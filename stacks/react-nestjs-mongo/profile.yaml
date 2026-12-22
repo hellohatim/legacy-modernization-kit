@@ -1,0 +1,69 @@
+id: react-nestjs-mongo
+default: true
+description: React SPA + NestJS modular monolith + MongoDB. Default for new-db strategies.
+compatible_data_strategies: [new-db-cdc, new-db-migration]
+# For data_strategy=shared with a relational legacy DB, P0 proposes react-nestjs-shareddb instead.
+
+frontend:
+  framework: react@19
+  build: vite
+  language: typescript
+  routing: react-router
+  data_fetching: "@tanstack/react-query"
+  forms: react-hook-form + zod
+  ui_kit: configurable            # mui | shadcn | client design system
+  testing: [vitest, "@testing-library/react", playwright]
+  structure: "src/features/<capability>/<feature>/{pages,components,api,hooks}"
+
+backend:
+  framework: nestjs@11
+  language: typescript
+  style: modular-monolith         # one module per capability; feature = vertical slice inside it
+  validation: class-validator + class-transformer
+  api: rest + openapi             # contracts generated into specs/*/contracts
+  async: bullmq                   # batch / scheduled jobs replacing legacy batch
+  auth: oidc (passport) + casl    # RBAC + attribute/row-level rules from discovered model
+  observability: opentelemetry
+  testing: [jest, supertest, testcontainers]
+  structure: "src/modules/<capability>/<feature>/{controller,dto,application,domain,infrastructure}"
+
+data:
+  database: mongodb@8
+  odm: mongoose
+  migrations: migrate-mongo
+  conventions:
+    ids: legacy keys preserved as `legacyId` (indexed) alongside ObjectId during coexistence
+    money: Decimal128, never floating point
+    dates: UTC ISO; legacy local-time columns converted at the anti-corruption layer
+    soft_delete: preserved if legacy uses it
+  sync: debezium -> kafka -> nest consumer (new-db-cdc)
+
+cross_cutting:
+  error_codes: legacy codes mapped in src/common/errors/legacy-codes.ts
+  audit: interceptor writing to audit collection (mirrors legacy audit semantics)
+  i18n: i18next / nestjs-i18n
+
+parity_adapter_kit:
+  ui: playwright + accessibility-tree observer
+  api: typed client generated from OpenAPI
+  data: mongo delta observer (change streams per scenario)
+
+deploy:
+  container: docker
+  orchestration: kubernetes + helm
+  iac: terraform
+  ci: github-actions
+  gateway: strangler router (envoy / nginx / API gateway)
+
+constitution_fragments:
+  - Every feature is a vertical slice; no cross-feature imports except via module public APIs.
+  - No feature is done until its golden scenarios pass against the target.
+  - Business rules live in the domain layer and have one unit test per rule branch.
+  - Monetary values use Decimal128 end-to-end.
+
+skills:
+  - stack/nest-vertical-slice
+  - stack/react-feature-slice
+  - stack/casl-rbac-from-matrix
+  - stack/mongo-anti-corruption-mapping
+  - stack/bullmq-batch-port
