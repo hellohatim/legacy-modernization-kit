@@ -6,11 +6,28 @@ engagement:
   kit_version: 0.1.0
   autonomy: L3-autonomous          # L3-autonomous | L2-supervised | L1-assisted
 
+deployment:                        # docs/14-hosting-and-deployment.md
+  mode: self-hosted                # local | self-hosted | saas
+  workflow_backend: temporal       # git-local (local) | temporal
+  worker_dispatcher: k8s-job       # local-worktree | k8s-job | runner-queue (saas)
+  graph_store: kuzu-embedded       # kuzu-embedded | neo4j
+  vector_store: lancedb            # lancedb | sqlite-vec | none (optional)
+  secret_resolver: vault           # env | vault
+  model_endpoint: private-vpc      # vendor-api | private-vpc | corporate-gateway
+  worker_egress_allowlist: [model-endpoint, mcp-gateway, target-repo]
+  saas:                            # used only when mode: saas
+    payload_codec_kms_key: vault://lmk/kms/payload-codec
+    p7_cloud_burst: false          # true only if llm_data_policy.code is allowed
+  kit_registry:
+    url: oci://registry.lmk.dev/kit   # mirror internally for air-gapped clients
+    pin: 0.1.0
+
 agent_runtime:
   provider: cursor-sdk             # cursor-sdk | claude-agent-sdk | openai-agents | codex
   models:
     default: claude-opus
     bulk_extraction: claude-sonnet # cheaper model for high-volume extraction
+    critic: gpt-class-model        # prefer a different model family from `default` (docs/13)
   max_parallel_agents: 6
   budget:
     per_feature_usd: 40
@@ -91,6 +108,36 @@ parity:
     overall_weighted: 0.98
   performance_budget_factor: 1.2
   max_fix_iterations: 5
+
+provisioning:                      # P0 Provisioning Grant: capabilities, not instances (docs/12)
+  legacy_admin: vault://lmk/lab/legacy-admin          # create users, roles, limits; unlock/reset
+  idp_admin: vault://lmk/lab/keycloak-test-realm      # omit if legacy has its own user store
+  lab_db_write: vault://lmk/lab/loandb-rw             # seed, snapshot, restore (lab only)
+  mfa: { approach: totp-seed }                        # test-bypass | totp-seed | exempt-group | otp-capture-sink
+  clock_control: { method: libfaketime }              # libfaketime | os-time | db-sysdate-override | app-date-param | none
+  destructive_ops_in_lab: true
+  capture_sinks: { email: mailhog, sms: mock, print: virtual-pdf, file_drop: s3://acme-lmk/sinks/ }
+  integrations:
+    INT-credit-bureau: { policy: sandbox-record-then-replay, credentials: request }   # request → goes to readiness pack
+    INT-core-banking-disbursement: { policy: stub-from-traffic }
+    INT-email: { policy: capture-sink }
+  readiness_threshold: 0.95
+  readiness_pack_to: [env-owner@acme.com]
+
+critique:                          # per-phase critique loops (docs/13, workflow/critique-rubrics.yaml)
+  enabled: true
+  max_rounds: 3                    # per unit; P6/P7 use parity.max_fix_iterations
+  blocking_severities: [blocker, major]
+  new_findings_after_round_1: changed-artifacts-only   # blockers may still be raised anywhere
+  sampling:
+    critical_features: full
+    others: risk-weighted
+    sample_rate: 0.2
+    full_review_if_error_rate_above: 0.1
+  disputes: second-critic          # second-critic | question
+  budget_share: 0.15               # max share of a phase's cost spent on critique rounds
+  overrides:
+    P3-design: { max_rounds: 4 }
 
 pilot:
   selection: auto                  # auto | FEAT-xxx

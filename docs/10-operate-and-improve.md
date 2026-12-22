@@ -64,6 +64,7 @@ flowchart LR
 | Build | first-pass parity per feature, fix iterations, reviewer rejection reasons, token/cost per feature, wall time |
 | Skills | usage count, success rate, patches applied |
 | Parity | flaky rate, noise diffs, spec-gap count |
+| Critique | rounds per unit, findings by criterion/severity, stop reason, dispute outcomes, cost share, escapes per phase |
 | Operate | incidents per feature, escape phase attribution, MTTR |
 
 ### What can be improved automatically
@@ -74,6 +75,7 @@ flowchart LR
   engagements is generalized into the relevant tech pack × stack profile pair.
 - **Default-answer heuristics** — learned from overturn history by question category.
 - **Normalizers and comparators** — from noise classifications.
+- **Critique rubrics** — escapes attributed to a phase become new criteria or probes for that phase's critic.
 - **Thresholds** — confidence/escalation thresholds tuned to minimize SME time without raising escape rate.
 
 ### Benchmark suite (kit-level regression tests)

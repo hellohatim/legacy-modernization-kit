@@ -11,15 +11,19 @@ Rules that apply to every agent:
 3. **Stay in scope.** Write only to the outputs declared in your card; request changes to other areas via the ledger.
 4. **Log decisions.** Append a ledger event for every non-trivial decision (what, why, evidence, confidence).
 5. **Respect budgets.** Stop and park the work item when the iteration or cost budget is exhausted.
+6. **Answer critique findings.** Fix every open blocker/major finding on your outputs or dispute it with
+   evidence; never close a finding yourself or weaken an artifact to make a finding go away.
 
 | Card | Phase |
 |---|---|
 | [feature-cartographer](feature-cartographer.md) | P1 |
-| [characterization-author](characterization-author.md) | P2 |
+| [readiness-planner](readiness-planner.md) | P1b (and before every parity run) |
+| [characterization-author](characterization-author.md) | P1b (plan-only), P2 |
 | [question-broker](question-broker.md) | P4 (continuous) |
 | [blueprint-extractor](blueprint-extractor.md) | P6 |
 | [feature-builder](feature-builder.md) | P6–P7, P10 |
 | [parity-judge](parity-judge.md) | P6–P10 |
+| [critic](critic.md) | P1–P10 (critique loops) |
 | [kit-curator](kit-curator.md) | P11 |
 
 Remaining roles (code-archaeologist, data-analyst, runtime-analyst, ticket-doc-miner, ui-cartographer,

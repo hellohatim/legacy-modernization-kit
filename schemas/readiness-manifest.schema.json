@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lmk.dev/schemas/readiness-manifest.schema.json",
+  "title": "LMK Test Readiness Manifest",
+  "description": "Everything the legacy (and target) environments must provide so that all golden scenarios can run unattended.",
+  "type": "object",
+  "required": ["version", "environment", "items"],
+  "properties": {
+    "version": { "type": "integer" },
+    "environment": { "type": "string", "description": "e.g. legacy-lab, target-ephemeral" },
+    "coverage": {
+      "type": "object",
+      "properties": {
+        "scenarios_total": { "type": "integer" },
+        "scenarios_ready": { "type": "integer" },
+        "threshold": { "type": "number" }
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "category", "spec", "needed_by", "resolution", "status"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^RDY-[0-9]+$" },
+          "category": { "enum": ["persona", "entity-state", "reference-data", "config", "time", "external", "input-file", "mfa", "capture-sink", "physical", "other"] },
+          "spec": { "type": "object", "description": "Category-specific requirement, e.g. role/scope/attributes for a persona" },
+          "pool_size": { "type": "integer", "minimum": 1, "description": "Parallel copies needed (personas)" },
+          "needed_by": {
+            "type": "object",
+            "properties": {
+              "scenarios": { "type": "array", "items": { "type": "string" } },
+              "rules": { "type": "array", "items": { "type": "string" } },
+              "features": { "type": "array", "items": { "type": "string" } }
+            }
+          },
+          "resolution": {
+            "type": "object",
+            "required": ["method"],
+            "properties": {
+              "method": { "enum": ["existing", "self-provisioned", "substituted", "human"] },
+              "recipe": { "type": "string", "description": "Tech-pack provisioning recipe or stub/substitute used" },
+              "capability": { "type": "string", "description": "Provisioning grant capability used" },
+              "secret_ref": { "type": "string", "pattern": "^(vault|env)://" },
+              "fallback": { "enum": ["stub", "blocked-prereq", "scheduled-window", "manual"] }
+            }
+          },
+          "preflight": {
+            "type": "object",
+            "properties": {
+              "check": { "type": "string" },
+              "last_result": { "enum": ["pass", "fail", "not-run"] },
+              "last_run": { "type": "string", "format": "date-time" }
+            }
+          },
+          "lifecycle": {
+            "type": "object",
+            "properties": {
+              "expires_at": { "type": "string", "format": "date-time" },
+              "rotate_before_days": { "type": "integer" }
+            }
+          },
+          "status": { "enum": ["pending", "provisioning", "ready", "requested", "blocked"] }
+        }
+      }
+    }
+  }
+}

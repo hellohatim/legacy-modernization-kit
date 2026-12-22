@@ -42,12 +42,16 @@ parity** — with the smallest possible amount of human (SME) time.
 | 09 | [Human Artifacts](docs/09-human-artifacts.md) | Overview, RBAC, data model, C4, sequence, deployment and other diagrams |
 | 10 | [Operate & Self-Improve](docs/10-operate-and-improve.md) | Post-production bug fixing, kit feedback lifecycle |
 | 11 | [Implementation Roadmap](docs/11-roadmap.md) | How to build LMK itself, in increments, and open decisions |
+| 12 | [Test Readiness](docs/12-test-readiness.md) | Getting test accounts, data, sandboxes and other oracle prerequisites upfront |
+| 13 | [Critique Loops](docs/13-critique-loops.md) | Independent critic + fix rounds per phase before its gate; stop rules, disputes, escalation |
+| 14 | [Hosting & Deployment](docs/14-hosting-and-deployment.md) | Kit vs engagement control planes; local, self-hosted and SaaS (split-plane) modes; storage and model endpoint choices |
 
 ## Scaffold
 
 ```text
 kit.config.example.yaml         # per-engagement configuration (sources, stack, thresholds, autonomy)
-workflow/pipeline.yaml          # phase graph: agents, inputs, outputs, gates
+workflow/pipeline.yaml          # phase graph: agents, inputs, outputs, critique loops, gates
+workflow/critique-rubrics.yaml  # per-phase critique criteria
 schemas/                        # JSON Schemas: canonical spec model (feature), question, parity scenario
 templates/                      # Spec Kit spec extension, question pack, ADR, project skill, parity report
 stacks/                         # target stack profiles (react-nestjs-mongo is the default)

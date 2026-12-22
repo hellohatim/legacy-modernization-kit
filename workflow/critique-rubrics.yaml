@@ -1,0 +1,122 @@
+# Critique rubrics, one per phase. Referenced from workflow/pipeline.yaml → <phase>.critique.rubric.
+# See docs/13-critique-loops.md.
+#
+# check:    deterministic (script/query, runs before any critic) | probe (critic runs a read-only probe:
+#           graph/data query, trace search, legacy scenario run) | judgment (critic reads artifacts + evidence)
+# severity: default severity of a finding raised against this criterion
+#           blocker | major  → must be fixed (or disputed and resolved) before the phase gate
+#           minor | info     → logged, never blocks, reported to the kit curator
+
+version: 1
+rubrics:
+
+  P1-discovery:
+    unit: feature
+    fixer: spec-synthesizer          # feature-boundary findings are routed to feature-cartographer
+    criteria:
+      - { id: D1, check: deterministic, severity: blocker, statement: "Every evidence link resolves and its excerpt hash matches the source." }
+      - { id: D2, check: probe,         severity: blocker, statement: "Each rule's stated behaviour is what the cited code/data/trace actually does (critic re-reads the evidence, not the summary)." }
+      - { id: D3, check: judgment,      severity: major,   statement: "No claim is stated more strongly than its evidence (e.g. 'always' derived from a single code path)." }
+      - { id: D4, check: deterministic, severity: major,   statement: "Every entry point belongs to exactly one feature, or is explicitly shared/retired with a reason." }
+      - { id: D5, check: deterministic, severity: major,   statement: "Every outbound call between repos (HTTP, queue, shared table, shared library, stored procedure) resolves to a target node." }
+      - { id: D6, check: judgment,      severity: major,   statement: "Contradicting evidence is surfaced as a question, not silently resolved in favour of one source." }
+      - { id: D7, check: deterministic, severity: major,   statement: "Claims with confidence >= 0.9 are corroborated by at least two independent source types." }
+      - { id: D8, check: probe,         severity: major,   statement: "The RBAC matrix agrees with the per-role UI crawl and with runtime principals." }
+      - { id: D9, check: judgment,      severity: minor,   statement: "Feature names and descriptions use the glossary's business vocabulary, not code identifiers." }
+
+  P1b-readiness:
+    unit: app
+    fixer: readiness-planner
+    criteria:
+      - { id: R1, check: deterministic, severity: blocker, statement: "No secret value appears in git, manifest or pack files (vault references only)." }
+      - { id: R2, check: deterministic, severity: major,   statement: "Every scenario skeleton has its prerequisites listed in the manifest." }
+      - { id: R3, check: deterministic, severity: major,   statement: "Every residual (human-requested) item has a reason, the coverage it unlocks, and a fallback." }
+      - { id: R4, check: judgment,      severity: minor,   statement: "Prerequisites are minimized (no duplicate personas or datasets that set cover would merge)." }
+
+  P2-characterization:
+    unit: feature
+    fixer: characterization-author
+    criteria:
+      - { id: C1, check: deterministic, severity: blocker, statement: "Every rule branch and state transition of the feature is verified by at least one scenario." }
+      - { id: C2, check: deterministic, severity: blocker, statement: "Oracle mutation: perturbing a recorded money, status, permission or data-write value makes the comparator fail." }
+      - { id: C3, check: judgment,      severity: major,   statement: "Scenarios assert business outcomes (state, amounts, side effects, visible actions), not just 'page loaded' or HTTP 200." }
+      - { id: C4, check: judgment,      severity: major,   statement: "Every validation rule has a negative-path scenario." }
+      - { id: C5, check: judgment,      severity: major,   statement: "No environment-specific values (dates, generated IDs, hostnames) are asserted without a normalizer." }
+      - { id: C6, check: judgment,      severity: minor,   statement: "Scenarios are written in the business-level DSL; UI selectors live only in adapters." }
+
+  P3-design:
+    unit: app
+    fixer: solution-architect        # diagram findings are routed to diagram-author
+    criteria:
+      - { id: A1, check: deterministic, severity: blocker, statement: "Every feature, entity, integration and role is mapped to target components." }
+      - { id: A2, check: judgment,      severity: blocker, statement: "Security design covers authentication, authorization (incl. row-level rules), PII handling and audit equivalent to legacy." }
+      - { id: A3, check: judgment,      severity: major,   statement: "ADRs are consistent with each other, the stack profile and the constitution." }
+      - { id: A4, check: judgment,      severity: major,   statement: "Every NFR baseline (latency, throughput, batch window) has a design answer." }
+      - { id: A5, check: judgment,      severity: major,   statement: "The data strategy respects shared-DB constraints (no breaking changes to tables legacy still uses)." }
+      - { id: A6, check: deterministic, severity: major,   statement: "Every element in generated diagrams exists in the model or design; nothing is invented." }
+      - { id: A7, check: deterministic, severity: major,   statement: "Every ADR has Decision, Default and Open questions sections and cites evidence." }
+
+  P4-question-pack:
+    unit: app
+    fixer: question-broker
+    criteria:
+      - { id: Q1, check: deterministic, severity: blocker, statement: "Every question validates against schemas/question.schema.json (options, default, rationale, evidence)." }
+      - { id: Q2, check: probe,         severity: major,   statement: "No question can be answered from existing evidence (critic retries the auto-resolution probes)." }
+      - { id: Q3, check: judgment,      severity: major,   statement: "No two questions ask the same thing; overlapping questions are merged." }
+      - { id: Q4, check: judgment,      severity: major,   statement: "Business questions are in plain language without code jargon; consequences of each option are stated." }
+      - { id: Q5, check: judgment,      severity: major,   statement: "Each default is the parity-preserving option unless its rationale justifies otherwise." }
+      - { id: Q6, check: deterministic, severity: major,   statement: "Every applicable always_ask category is present." }
+
+  P5-plan:
+    unit: app
+    fixer: planner
+    criteria:
+      - { id: PL1, check: deterministic, severity: blocker, statement: "Every spec element is covered by at least one task, and every task traces to a spec element." }
+      - { id: PL2, check: judgment,      severity: major,   statement: "Each task fits one agent session and has testable acceptance criteria." }
+      - { id: PL3, check: judgment,      severity: major,   statement: "Shared entities, integrations and foundation work precede the features that depend on them; no feature task edits foundation modules." }
+      - { id: PL4, check: judgment,      severity: major,   statement: "The pilot is representative: it exercises the most common legacy patterns found in discovery." }
+
+  P6-foundation-pilot:
+    unit: app
+    fixer: foundation-builder        # blueprint/skill findings are routed to blueprint-extractor
+    criteria:
+      - { id: F1, check: judgment,      severity: blocker, statement: "Foundation implements every cross-cutting concern from the design (auth/RBAC, audit, logging, error handling, i18n, config)." }
+      - { id: F2, check: deterministic, severity: blocker, statement: "Generated project skills reproduce the pilot when re-run by a fresh agent." }
+      - { id: F3, check: judgment,      severity: major,   statement: "Every blueprint pattern is observed in the pilot and maps a legacy pattern to a target recipe." }
+      - { id: F4, check: deterministic, severity: major,   statement: "CI/CD and IaC for the foundation run green from a clean checkout." }
+
+  P7-feature:                        # used by the reviewer inside the P7 build loop
+    unit: feature
+    fixer: feature-builder
+    criteria:
+      - { id: B1, check: deterministic, severity: blocker, statement: "Lint, type check, SAST and dependency audit pass." }
+      - { id: B2, check: deterministic, severity: blocker, statement: "No scenario, oracle or normalizer file was modified by the builder." }
+      - { id: B3, check: judgment,      severity: blocker, statement: "Implementation matches the spec's rules, RBAC and data mapping." }
+      - { id: B4, check: judgment,      severity: major,   statement: "Code follows the constitution, blueprint and project skills." }
+      - { id: B5, check: judgment,      severity: major,   statement: "Tests are meaningful: no assertion-free, skipped or tautological tests." }
+      - { id: B6, check: deterministic, severity: major,   statement: "Traceability links from code to spec elements are complete." }
+
+  P8-parity:
+    unit: wave
+    fixer: parity-judge
+    criteria:
+      - { id: PA1, check: deterministic, severity: blocker, statement: "Every approved-deviation maps to an answered question or an ADR." }
+      - { id: PA2, check: probe,         severity: blocker, statement: "No diff classified as noise, and no normalizer, hides a money, status, permission or data-write difference." }
+      - { id: PA3, check: judgment,      severity: major,   statement: "Every legacy-defect classification is backed by ticket evidence or a question." }
+      - { id: PA4, check: deterministic, severity: major,   statement: "env-issue and quarantined-flaky scenarios stay below 5% of critical scenarios." }
+
+  P9-release:
+    unit: wave
+    fixer: release-manager
+    criteria:
+      - { id: RL1, check: deterministic, severity: blocker, statement: "Rollback has been executed successfully in a pre-production environment." }
+      - { id: RL2, check: judgment,      severity: blocker, statement: "The shadow-traffic comparison report has no unexplained differences." }
+      - { id: RL3, check: judgment,      severity: major,   statement: "The runbook covers routing changes, monitoring alerts, data reconciliation and contacts." }
+
+  P10-fix:
+    unit: incident
+    fixer: incident-fixer
+    criteria:
+      - { id: O1, check: deterministic, severity: blocker, statement: "A new golden scenario reproduces the incident and now passes." }
+      - { id: O2, check: deterministic, severity: blocker, statement: "Behaviour-changing fixes have a spec delta committed before the code change." }
+      - { id: O3, check: judgment,      severity: major,   statement: "Escape analysis names the kit phase that should have caught the defect." }

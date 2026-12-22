@@ -7,8 +7,9 @@ the orchestrator only re-runs what is stale.
 
 ```mermaid
 flowchart TD
-  P0[P0 Intake & Connect] --> P1[P1 Discovery<br/>evidence → features → as-is specs]
-  P1 --> P2[P2 Characterization<br/>golden scenarios vs LEGACY]
+  P0[P0 Intake & Connect<br/>+ Provisioning Grant] --> P1[P1 Discovery<br/>evidence → features → as-is specs]
+  P1 --> P1b[P1b Test Readiness<br/>derive, self-provision, verify prerequisites]
+  P1b --> P2[P2 Characterization<br/>golden scenarios vs LEGACY]
   P1 --> P3[P3 Design<br/>target arch + ADRs + open questions]
   P2 --> P4
   P3 --> P4{{P4 Question Pack<br/>SINGLE SME touchpoint}}
@@ -23,15 +24,22 @@ flowchart TD
   P0 & P1 & P2 & P3 & P4 & P5 & P6 & P7 & P8 & P9 & P10 --> P11[P11 Kit Retrospective<br/>self-improvement]
 ```
 
-Hexagons are the only **planned** human touchpoints. Kickoff configuration (P0) is the third and is usually
-done by a delivery engineer rather than an SME.
+Hexagons are the only **planned** business-SME touchpoints. Kickoff configuration and the Provisioning
+Grant (P0), plus a usually small Readiness Pack after P1b, are handled by a delivery engineer and the
+environment owner rather than business SMEs (see [12](12-test-readiness.md)).
 
 ## 2. Phase details
 
+Before its exit gate, every phase from P1 to P10 runs a **critique loop**: deterministic checks, then an
+independent critic scores the output against the phase rubric, and the producing agent fixes or disputes
+blocking findings until none remain or the loop's round/budget limit is hit. A failing gate re-enters the
+loop. See [13](13-critique-loops.md).
+
 | Phase | Purpose | Key agents | Outputs | Exit gate (automatic unless noted) |
 |---|---|---|---|---|
-| **P0 Intake** | Validate config, connect sources, size the estate, choose tech packs. | Orchestrator | Connection report, estate sizing (LOC, languages, entry points, tables), selected tech packs | All mandatory sources reachable read-only |
+| **P0 Intake** | Validate config, connect sources, size the estate, choose tech packs, obtain the Provisioning Grant. | Orchestrator | Connection report, estate sizing (LOC, languages, entry points, tables), selected tech packs, verified provisioning capabilities | All mandatory sources reachable read-only; granted capabilities verified |
 | **P1 Discovery** | Build the evidence graph; cluster into capabilities/features; synthesize as-is specs. | Archaeologist, Data/Runtime/Ticket/UI analysts, Feature Cartographer, Spec Synthesizer | Evidence graph, capability map, feature inventory, `model/features/*.yaml`, glossary, RBAC + data model draft | Entry-point coverage ≥ 95%; each feature has confidence score; low-confidence items converted to questions |
+| **P1b Test Readiness** | Derive every scenario's prerequisites (personas, data states, time, external systems, files); minimize; self-provision; request only the residual items, verified live. | Readiness Planner | `parity/readiness/manifest.yaml`, provisioned lab, Readiness Pack (residual only) | Readiness coverage ≥ 95%; rest tagged `blocked-prereq` (never blocks the pipeline) |
 | **P2 Characterization** | Encode legacy behaviour as executable golden scenarios; record oracle results. | Characterization Author | `parity/scenarios`, legacy adapter, `parity/oracle` | Every in-scope feature has ≥1 happy path + rule-driven negative paths; scenarios deterministic (3 consecutive identical legacy runs) |
 | **P3 Design** | Target architecture, legacy→target mapping, ADRs; human artifacts. | Solution Architect, Diagram Author | `design/`, ADRs (each with *Decision / Default / Open questions*), docs-site v1 | Every feature mapped to target components; every ADR has a default decision |
 | **P4 Question Pack** | Consolidate and send questions; ingest answers; propagate. | Question Broker | `questions/packs/pack-001.*`; answers; invalidation list | **Human:** SMEs answer (or accept defaults by deadline) |

@@ -1,6 +1,17 @@
 # LMK phase graph, executed by the orchestrator.
 # gate.kind: auto (metric thresholds) | human (approval) | broker (question pack round-trip)
 # scope: app (once) | feature (fan-out per feature) | wave (fan-out per wave)
+#
+# critique (docs/13): runs after a phase's steps and before its gate, once per rubric unit.
+#   rubric       → workflow/critique-rubrics.yaml (criteria, unit, fixer)
+#   round        = deterministic checks → critic(s) → fixer fixes or disputes blocker/major findings
+#   until        no_open_blocking: no open blocker/major findings and all deterministic checks pass
+#   max_rounds   default ${critique.max_rounds}; also stops early when a round closes no finding or a
+#                closed finding reappears (oscillation)
+#   on_exhausted park_and_escalate: park the unit, queue an escalation question, others continue
+#                continue_degraded: app-scope phases proceed; open findings become known issues + questions
+#                halt: stop the pipeline (used only where proceeding would be unsafe)
+# A failing auto gate re-enters the critique loop with the failed metrics as blocker findings.
 
 version: 1
 phases:
@@ -8,10 +19,10 @@ phases:
   - id: P0-intake
     agents: [orchestrator]
     scope: app
-    outputs: [evidence/reports/connection.md, evidence/reports/estate-sizing.md]
+    outputs: [evidence/reports/connection.md, evidence/reports/estate-sizing.md, evidence/reports/provisioning-grant.md]
     gate:
       kind: auto
-      require: [all_mandatory_sources_reachable, readonly_verified]
+      require: [all_mandatory_sources_reachable, readonly_verified, provisioning_capabilities_verified]
 
   - id: P1-discovery
     needs: [P0-intake]
@@ -27,20 +38,49 @@ phases:
       - { agent: spec-synthesizer, fan_out: feature }
     outputs: [evidence/graph/, model/app.yaml, model/entities/, model/features/]
     emits_questions: true
+    critique:
+      rubric: P1-discovery
+      critics: [critic]
+      on_exhausted: park_and_escalate      # parked features keep their as-is spec, flagged low-confidence
     gate:
       kind: auto
       require:
         entry_point_coverage: ">= 0.95"
         features_with_confidence: "== 1.0"
 
-  - id: P2-characterization
+  - id: P1b-readiness
     needs: [P1-discovery]
+    scope: app
+    steps:
+      - { agent: characterization-author, mode: plan-only }   # scenario skeletons, nothing executed
+      - { agent: readiness-planner, action: derive-and-minimize }
+      - { agent: readiness-planner, action: self-provision }
+      - { action: readiness-preflight }
+      - { agent: readiness-planner, action: readiness-pack, residual_only: true, live_verify: true }
+    outputs: [parity/scenarios/plan.yaml, parity/readiness/manifest.yaml, questions/packs/readiness-001.*]
+    critique:
+      rubric: P1b-readiness
+      critics: [critic]
+      on_exhausted: continue_degraded
+    gate:
+      kind: auto
+      require:
+        readiness_coverage: ">= ${provisioning.readiness_threshold}"
+      on_below_threshold: tag_blocked_prereq_and_continue
+
+  - id: P2-characterization
+    needs: [P1b-readiness]
+    pre: [readiness-preflight]
     scope: feature
     steps:
       - { agent: characterization-author }
       - { action: record-oracle, runs: 3 }
     outputs: [parity/scenarios/, parity/adapters/legacy/, parity/oracle/]
     emits_questions: true
+    critique:
+      rubric: P2-characterization
+      critics: [critic]
+      on_exhausted: park_and_escalate
     gate:
       kind: auto
       require:
@@ -55,6 +95,10 @@ phases:
       - { agent: diagram-author }
     outputs: [design/, design/adr/, docs-site/]
     emits_questions: true
+    critique:
+      rubric: P3-design
+      critics: [critic, critic]            # two independent critics; findings are merged by fingerprint
+      on_exhausted: continue_degraded
     gate:
       kind: auto
       require: [all_features_mapped, all_adrs_have_default]
@@ -64,6 +108,11 @@ phases:
     scope: app
     agents: [question-broker]
     outputs: [questions/packs/]
+    critique:
+      rubric: P4-question-pack
+      critics: [critic]
+      runs: before_send                    # pack is critiqued before it reaches SMEs
+      on_exhausted: continue_degraded
     gate:
       kind: broker
       on_answer: propagate_and_rerun_stale
@@ -73,6 +122,10 @@ phases:
     scope: app
     agents: [planner]
     outputs: [plan/, specs/, .specify/memory/constitution.md]
+    critique:
+      rubric: P5-plan
+      critics: [critic]
+      on_exhausted: continue_degraded
     gate:
       kind: auto
       require: [task_graph_acyclic, tasks_traced_to_spec]
@@ -87,6 +140,11 @@ phases:
       - { agent: blueprint-extractor }
       - { action: validate-project-skills }
     outputs: [target/, design/blueprint.md, skills/project/]
+    critique:
+      rubric: P6-foundation-pilot
+      critics: [critic, reviewer]
+      max_rounds: "${parity.max_fix_iterations}"
+      on_exhausted: halt                   # the factory must not start on a broken foundation or blueprint
     gate:
       kind: auto
       require:
@@ -103,7 +161,7 @@ phases:
       steps:
         - { agent: feature-builder }
         - { agent: parity-judge }
-        - { agent: reviewer }
+        - { agent: reviewer, rubric: P7-feature }   # the reviewer is this loop's critic
       until: feature_done
       max_iterations: "${parity.max_fix_iterations}"
       on_exhausted: park_and_escalate
@@ -114,6 +172,10 @@ phases:
     agents: [parity-judge]
     outputs: [parity/reports/]
     emits_questions: true
+    critique:
+      rubric: P8-parity
+      critics: [critic]                    # a second judge on a different model audits classifications
+      on_exhausted: park_and_escalate      # parks the affected features, not the wave
     gate:
       kind: auto
       require:
@@ -128,6 +190,11 @@ phases:
     steps:
       - { action: shadow-traffic, duration: 72h }
       - { action: canary, steps: [5, 25, 50, 100] }
+    critique:
+      rubric: P9-release
+      critics: [critic]
+      runs: before_gate                    # findings are shown to the release owner with the approval request
+      on_exhausted: halt
     gate:
       kind: human
       approvers: [release-owner]
@@ -137,6 +204,10 @@ phases:
     scope: app
     trigger: [incident, ticket, alert, schedule:drift-check]
     agents: [incident-fixer, parity-judge, reviewer]
+    critique:
+      rubric: P10-fix
+      critics: [reviewer]
+      on_exhausted: park_and_escalate
 
   - id: P11-retro
     trigger: [phase_completed, wave_completed, engagement_closed]

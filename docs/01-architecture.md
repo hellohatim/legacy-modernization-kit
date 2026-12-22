@@ -111,11 +111,13 @@ flowchart LR
 | **Tool plane (MCP)** | Uniform tool access for agents. | MCP servers: GitHub, Jira/ServiceNow, Datadog/Splunk/ELK/OTel, read-only SQL, Mongo, Playwright, diagram renderer, LMK graph query. |
 | **Connectors** | Pull raw evidence from each source. | Read-only credentials, incremental sync, PII masking at ingestion. |
 | **Legacy tech packs** | Parsers, pattern catalogs and extraction skills for a legacy platform. | e.g. `java-spring-mvc`, `java-struts`, `dotnet-webforms`, `dotnet-wcf`, `cobol-cics-jcl`, `oracle-forms-plsql`, `php-laravel`, `vb6`, `powerbuilder`. |
-| **Evidence graph** | Normalized, queryable model of the legacy system with provenance. | Neo4j / Memgraph / embedded Kùzu; schema in [03](03-discovery.md). |
+| **Evidence graph** | Normalized, queryable model of the legacy system with provenance. Needed from discovery onward; ingestion itself only writes files. | Embedded Kùzu (or SQLite) by default; Neo4j / Memgraph for very large estates. Rebuildable from `evidence/raw/` + `model/`. Schema in [03](03-discovery.md). |
+| **Vector index (optional)** | Semantic search over tickets and docs: feature linking, glossary, Question Broker dedupe, incident triage. Not used for code. | Embedded LanceDB / sqlite-vec + BM25. Embedding counts as sending data to a model (`llm_data_policy`). See [14](14-hosting-and-deployment.md). |
 | **Canonical Spec Model (CSM)** | Format-neutral spec: features, rules, entities, roles, integrations, NFRs, scenarios. | JSON Schema in `schemas/spec-model.schema.json`; stored as YAML per feature. |
 | **Spec adapters** | Render CSM into Spec Kit, OpenSpec, Kiro, BMAD; parse back edits. | Round-trip safe via stable IDs. See [04](04-spec-model.md). |
 | **Question Broker** | Collects, dedups, auto-resolves, ranks, batches SME questions; propagates answers. | See [05](05-question-broker.md). |
 | **Parity harness** | Golden scenarios, dual adapters (legacy/target), comparators, scoring. | See [06](06-parity-harness.md). |
+| **Critique engine** | Runs each phase's critique loop (deterministic checks → independent critic → fix/dispute) before its gate. | Rubrics in `workflow/critique-rubrics.yaml`. See [13](13-critique-loops.md). |
 | **Stack profiles** | Target scaffolds, conventions, skills, deployment templates. | See [08](08-stacks-and-data.md). |
 | **Artifact generator** | Diagrams and human documents from the graph + CSM. | Mermaid, C4-PlantUML / Structurizr DSL, rendered into a docs site. See [09](09-human-artifacts.md). |
 | **Kit curator** | Mines telemetry and corrections; proposes and evaluates kit changes. | See [10](10-operate-and-improve.md). |
@@ -128,6 +130,7 @@ and "done" criteria. Agents never talk to humans directly — only via the Quest
 | Phase | Agent | Main output |
 |---|---|---|
 | All | **Orchestrator** | Run state, gate decisions, escalations |
+| P1–P10 | **Critic** | Rubric-based findings per phase unit; verifies fixes ([13](13-critique-loops.md)) |
 | P1 | **Code Archaeologist** (per repo / tech pack) | Entry points, call graphs, rules, data access, dead-code candidates |
 | P1 | **Data Analyst** | Physical + logical data model, constraints, enums, implicit rules from data |
 | P1 | **Runtime Analyst** | Observed journeys, endpoint usage, NFR baselines, integration traffic |
@@ -135,6 +138,7 @@ and "done" criteria. Agents never talk to humans directly — only via the Quest
 | P1 | **UI Cartographer** | Screen inventory, navigation map, field/validation catalog |
 | P1 | **Feature Cartographer** | Capability map + feature inventory (clusters entry points into features) |
 | P1 | **Spec Synthesizer** | As-is CSM per feature with evidence + confidence |
+| P1b | **Readiness Planner** | Prerequisite manifest, self-provisioned test env, residual Readiness Pack |
 | P2 | **Characterization Author** | Golden scenarios + legacy adapter; records legacy oracle results |
 | P3 | **Solution Architect** | Target architecture, mapping legacy→target, ADRs with open questions |
 | P3 | **Diagram Author** | All human artifacts |
@@ -184,6 +188,7 @@ modernization-<app>/
 │   ├── adapters/{legacy,target}/
 │   ├── oracle/                # recorded legacy results
 │   └── reports/
+├── critique/<phase>/<unit>/   # critique rounds, findings, stop reasons
 ├── skills/project/            # generated project-specific skills
 ├── docs-site/                 # generated human artifacts (MkDocs/Docusaurus)
 └── target/                    # target app (or git submodules / separate repos)
@@ -212,6 +217,9 @@ Consequences:
 - **Audit:** every line of target code can be traced to a spec element and the legacy evidence behind it.
 
 ## 8. Security and compliance
+
+Where the components run (local, self-hosted, SaaS split-plane) is described in
+[14 — Hosting and Deployment](14-hosting-and-deployment.md).
 
 - Read-only credentials for all sources; secrets via vault references in config, never committed.
 - PII/PCI masking at ingestion (column classifiers + log scrubbers); raw data never leaves the configured boundary.
