@@ -15,13 +15,15 @@ Build the kit in increments, each usable on its own and validated against the be
 | **M8 Operate** | Incident triage, repro-vs-legacy, spec deltas (OpenSpec adapter), drift detection | MTTR on injected defects |
 | **M9 Self-improvement** | Telemetry aggregation, curator agent, benchmark gating, skill promotion, seeded-defect benchmarks for critics | Kit score trend across releases; critic recall/precision |
 | **M10 Breadth** | More tech packs (COBOL, .NET, Oracle Forms, PHP), more stacks, Kiro/BMAD adapters, cloud-agent parallelism | Benchmark coverage |
+| **M11 Hosted control plane** | Control API (OpenAPI, RBAC, audit), web console + SME portal, CLI remote mode with OIDC device-code login, Helm chart + Terraform module, worker image per runtime ([14](14-hosting-and-deployment.md), [17](17-human-interfaces.md)) | Console/CLI parity check green in CI; clean self-hosted install in an empty account; an SME, an approver and an operator complete a pack, a release approval and a parked-unit resume using only the CLI |
 
 ## Open decisions for the kit owner
 
 These are the choices this design leaves open; the design works with any option.
 
 1. **Agent runtime** — Cursor SDK (local + cloud agents for parallel feature builds) vs Claude Agent SDK vs
-   multi-runtime from day one.
+   GitHub Copilot SDK vs multi-runtime from day one. The adapter contract, per-phase overrides and the
+   background/progress model are in [15](15-agent-runtimes-and-progress.md).
 2. **Orchestrator engine** — Temporal (durable, heavier) vs LangGraph vs a custom state machine on git.
    Proposed in [14](14-hosting-and-deployment.md): custom git state machine for local mode, Temporal for
    self-hosted and SaaS, behind a `WorkflowBackend` interface.
@@ -29,4 +31,6 @@ These are the choices this design leaves open; the design works with any option.
    default, Neo4j only for very large estates; the vector index is optional (embedded LanceDB/sqlite-vec).
 4. **First legacy tech pack** — which legacy platform is the first target engagement?
 5. **Default spec format** — Spec Kit (assumed) vs OpenSpec for brownfield deltas.
-6. **Packaging** — CLI + MCP server + Cursor/Claude plugin bundle (skills, agents, commands).
+6. **Packaging** — CLI + MCP server + Cursor/Claude plugin bundle (skills, agents, commands). The CLI is
+   also the human client for every role in self-hosted and SaaS mode, so it needs standalone binaries for
+   SMEs and approvers ([17 §7](17-human-interfaces.md#7-distribution)).

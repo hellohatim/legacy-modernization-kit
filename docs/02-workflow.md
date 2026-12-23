@@ -28,6 +28,17 @@ Hexagons are the only **planned** business-SME touchpoints. Kickoff configuratio
 Grant (P0), plus a usually small Readiness Pack after P1b, are handled by a delivery engineer and the
 environment owner rather than business SMEs (see [12](12-test-readiness.md)).
 
+Every human touchpoint can be handled in the web console or with the `lmk` CLI; both call the same Control
+API ([17](17-human-interfaces.md)):
+
+| Touchpoint | Who | CLI |
+|---|---|---|
+| P1b Readiness Pack | Environment owner | `lmk readiness list --mine`, `lmk readiness provide RDY-004` |
+| P3 architecture review (`L2-supervised` only) | Architecture approver | `lmk approve GATE-P3-design` |
+| P4 Question Pack | SMEs | `lmk questions list --mine`, `lmk answer Q-017 --option ...`, `--accept-defaults` |
+| Parked unit or halted phase | Delivery engineer | `lmk units --parked`, `lmk unit resume FEAT-017`, `lmk phase resume P6` |
+| P9 Release approval | Release approver | `lmk approvals show REL-wave-1`, `lmk approve REL-wave-1` |
+
 ## 2. Phase details
 
 Before its exit gate, every phase from P1 to P10 runs a **critique loop**: deterministic checks, then an

@@ -1,0 +1,105 @@
+"""Pipeline driver: runs phases in order with gates, durable state, and controlled stops."""
+from __future__ import annotations
+
+import os
+import traceback
+from typing import Callable
+
+from .engine import BudgetExhausted, Engine, Halt, StopRequested, WaitingManual
+from .phases import p0, p1, p4
+from .phases.common import P0, P1, P4
+from .util import truncate
+
+PHASES: list[tuple[str, Callable[[Engine], None], str]] = [
+    (P0, p0.run, "Intake: pinned, redacted read-only snapshot"),
+    (P1, p1.run, "Discovery: harvest, feature inventory, as-is specs (critique loops)"),
+    (P4, p4.run, "Question pack: SME questions with defaults (critique loop)"),
+]
+EXIT = {"ok": 0, "failed": 1, "waiting": 3, "stopped": 4, "budget": 5}
+
+
+def phase_ids() -> list[str]:
+    return [p[0] for p in PHASES]
+
+
+def resolve_phase(token: str) -> str:
+    token = token.strip()
+    for pid in phase_ids():
+        if pid == token or pid.split("-")[0].lower() == token.lower():
+            return pid
+    raise ValueError(f"unknown phase '{token}' (choose from {', '.join(p.split('-')[0] for p in phase_ids())})")
+
+
+def preflight(eng: Engine) -> list[str]:
+    problems = []
+    for kind in ("producer", "critic"):
+        try:
+            name, adapter = eng.adapter_for(kind)
+        except RuntimeError as exc:
+            problems.append(str(exc))
+            continue
+        ok, detail = adapter.available()
+        if not ok:
+            problems.append(f"{kind} runtime '{name}' is not usable: {detail}")
+    return problems
+
+
+def run_pipeline(eng: Engine, until: str | None = None, only: str | None = None, echo: Callable[[str], None] = print) -> int:
+    if eng.stop_file.exists():
+        eng.stop_file.unlink()
+    selected = phase_ids()
+    if only:
+        selected = [resolve_phase(only)]
+    elif until:
+        selected = phase_ids()[: phase_ids().index(resolve_phase(until)) + 1]
+    problems = preflight(eng)
+    if problems:
+        for p in problems:
+            echo(f"preflight: {p}")
+        eng.ledger.emit("phase.halted", summary="preflight failed: " + "; ".join(problems)[:200], needs_human=True)
+        return EXIT["failed"]
+    for pid, fn, desc in PHASES:
+        if pid not in selected:
+            continue
+        status = eng.state.phase(pid).get("status")
+        if status == "done":
+            echo(f"{pid}: already done (use `lmk retry {pid.split('-')[0]}` to redo)")
+            continue
+        echo(f"{pid}: {desc}")
+        eng.state.set_phase(pid, "running")
+        eng.ledger.emit("phase.started", phase=pid, summary=desc)
+        try:
+            fn(eng)
+        except WaitingManual as exc:
+            eng.state.set_phase(pid, "waiting", waiting_on=exc.prompt)
+            eng.ledger.emit("phase.halted", phase=pid, summary=f"waiting for manual step: {exc.prompt}", needs_human=True, refs=[exc.prompt])
+            echo(f"{pid}: waiting for a manual agent step. Run the prompt in {exc.prompt} with any agent, "
+                 f"make sure it writes {', '.join(exc.outputs)}, then run `lmk run` again.")
+            return EXIT["waiting"]
+        except StopRequested:
+            eng.state.set_phase(pid, "halted", reason="stop requested")
+            eng.ledger.emit("phase.halted", phase=pid, summary="stopped on request")
+            echo(f"{pid}: stopped on request (completed units are kept; `lmk run` resumes)")
+            return EXIT["stopped"]
+        except BudgetExhausted as exc:
+            eng.state.set_phase(pid, "halted", reason=str(exc))
+            eng.ledger.emit("phase.halted", phase=pid, summary=str(exc), needs_human=True)
+            echo(f"{pid}: {exc}. Raise agent_runtime.max_agent_runs in kit.config.yaml and run again.")
+            return EXIT["budget"]
+        except Halt as exc:  # pragma: no cover
+            eng.state.set_phase(pid, "halted", reason=str(exc))
+            return EXIT["stopped"]
+        except Exception as exc:  # noqa: BLE001
+            eng.state.set_phase(pid, "failed", error=truncate(str(exc), 300))
+            eng.ledger.emit("phase.halted", phase=pid, summary=truncate(f"failed: {exc}", 200), needs_human=True)
+            echo(f"{pid}: FAILED - {exc}")
+            (eng.ws.lmk / "last-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+            return EXIT["failed"]
+        eng.state.set_phase(pid, "done")
+        eng.ledger.emit("phase.finished", phase=pid, summary=desc)
+        eng.ledger.emit("gate.passed", phase=pid, summary=f"{pid} gate passed")
+        if pid == P1 and eng.state.phase(P4).get("status") == "done":  # discovery changed -> questions are out of date
+            eng.state.set_phase(P4, "pending")
+            eng.state.set_unit(P4, "candidates", "pending")
+            eng.state.set_unit(P4, "compose", "pending")
+    return EXIT["ok"]

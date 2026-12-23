@@ -5,8 +5,47 @@
   "type": "object",
   "required": ["id", "name", "capability", "status", "confidence", "entry_points", "rules", "acceptance"],
   "$defs": {
-    "id": { "type": "string", "pattern": "^[A-Z]+-[A-Za-z0-9:_./-]+$" },
+    "id": { "type": "string", "pattern": "^[A-Z]+-\\S+$", "description": "PREFIX-identifier; evidence ids (EVD-repo:path:a-b) may contain path characters" },
     "evidenceRefs": { "type": "array", "items": { "$ref": "#/$defs/id" }, "minItems": 1 },
+    "permission": {
+      "type": "object",
+      "required": ["role", "operation", "allowed", "evidence"],
+      "properties": {
+        "role": { "type": "string" },
+        "operation": { "type": "string", "description": "What the role may do or see, in business language" },
+        "allowed": { "type": "boolean" },
+        "scope": { "type": "string", "description": "e.g. own building only, own records only" },
+        "evidence": { "$ref": "#/$defs/evidenceRefs" }
+      }
+    },
+    "dataEffect": {
+      "type": "object",
+      "required": ["entity", "effect", "trigger", "evidence"],
+      "properties": {
+        "entity": { "$ref": "#/$defs/id" },
+        "effect": { "enum": ["create", "update", "delete", "read"] },
+        "trigger": { "type": "string" },
+        "fields": { "type": "array", "items": { "type": "string" } },
+        "evidence": { "$ref": "#/$defs/evidenceRefs" }
+      }
+    },
+    "ambiguity": {
+      "type": "object",
+      "required": ["id", "statement", "why_it_matters", "category", "evidence"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "statement": { "type": "string", "description": "What cannot be determined from the code alone" },
+        "why_it_matters": { "type": "string" },
+        "category": {
+          "enum": ["feature-retirement", "feature-boundary", "business-rule", "legacy-bug-customer-facing", "legacy-bug-internal",
+                   "rbac", "rbac-relaxation", "data-model", "data-retention", "regulatory-calculation", "integration",
+                   "nfr", "ux", "architecture", "operations", "glossary"]
+        },
+        "evidence": { "$ref": "#/$defs/evidenceRefs" },
+        "suggested_options": { "type": "array", "items": { "type": "string" } },
+        "suggested_default": { "type": "string" }
+      }
+    },
     "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
     "rule": {
       "type": "object",
@@ -61,7 +100,7 @@
         "wave": { "type": "integer" }
       }
     },
-    "actors": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+    "actors": { "type": "array", "items": { "type": "string" }, "description": "Business role names (as-is recovery) or ACT-* ids once the actor catalogue exists" },
     "entry_points": { "type": "array", "items": { "$ref": "#/$defs/id" }, "minItems": 1 },
     "screens": { "type": "array", "items": { "$ref": "#/$defs/id" } },
     "entities": { "type": "array", "items": { "$ref": "#/$defs/id" } },
@@ -78,6 +117,10 @@
         }
       }
     },
+    "permissions": { "type": "array", "items": { "$ref": "#/$defs/permission" } },
+    "data_effects": { "type": "array", "items": { "$ref": "#/$defs/dataEffect" } },
+    "ambiguities": { "type": "array", "items": { "$ref": "#/$defs/ambiguity" } },
+    "confidence_stated": { "$ref": "#/$defs/confidence", "description": "What the agent claimed; `confidence` is computed from evidence source types" },
     "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } },
     "acceptance": { "type": "array", "items": { "$ref": "#/$defs/acceptance" } },
     "integrations": { "type": "array", "items": { "$ref": "#/$defs/id" } },

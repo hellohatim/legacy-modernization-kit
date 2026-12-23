@@ -9,7 +9,7 @@ workers, connectors, stores, parity lab) live relative to the client's security 
 | Plane | Owner | Holds | Never holds |
 |---|---|---|---|
 | **Kit control plane** | Kit vendor, multi-tenant | Versioned kit releases (tech packs, stack profiles, agent cards, rubrics, skills), benchmark runner, Kit Curator, anonymized telemetry intake | Any client code, data, evidence, specs or questions |
-| **Engagement control plane** | Per engagement | Orchestrator, Question Broker + SME portal, approvals, budgets, workspace git repo | — |
+| **Engagement control plane** | Per engagement | Control API, orchestrator, Question Broker, approvals, budgets, web console + SME portal, workspace git repo | — |
 | **Execution plane** | Per engagement, in the client boundary | Agent workers, connectors / MCP servers, evidence lake, graph, vector index, parity lab | — |
 
 Why the split:
@@ -25,10 +25,10 @@ Why the split:
 
 | | Local | Self-hosted (default for real engagements) | SaaS (split-plane) |
 |---|---|---|---|
-| Engagement control plane | `lmk` CLI + state machine on git | Temporal + Postgres + portal in client cluster | Vendor-hosted Temporal + console + portal |
+| Engagement control plane | `lmk` CLI (embedded) + state machine on git | Control API + Temporal + Postgres + console in client cluster | Vendor-hosted Control API + Temporal + console |
 | Execution plane | Local subprocesses, git worktrees | Ephemeral K8s Job pods in client VPC | `lmk-runner` + worker pods in client VPC |
 | Stores (evidence, graph, vectors) | Local disk, embedded | Client object store + embedded/Neo4j graph | Client VPC only |
-| SME interaction | Markdown / Excel packs, `lmk answer` | Portal behind client SSO | Hosted portal, payloads decrypted via client codec |
+| Human interfaces ([17](17-human-interfaces.md)) | `lmk` CLI (embedded); SMEs get Markdown / Excel pack files | Web console + SME portal and `lmk` CLI (remote), both through the Control API on internal ingress, client SSO | Hosted console and `lmk` CLI (remote); client content decrypted via the client codec |
 | Concurrency | 2–4 worktrees | 4–16 pods | Runner pods (+ optional P7 burst) |
 | Inbound firewall rules | None (developer VPN) | None | None (outbound TLS 443 only) |
 | Client ops burden | None | Medium (Helm, Terraform, Postgres, K8s) | Low (one runner deployment) |
@@ -52,7 +52,9 @@ flowchart LR
 ```
 
 - **Orchestrator:** custom state machine over `.lmk/state/` and git commits. No daemon.
-- **Questions:** Markdown/Excel packs written to `questions/packs/`; answers ingested with `lmk answer`.
+- **Human interfaces:** the CLI runs in embedded mode against the workspace on disk; there is no server or
+  console. Packs are written to `questions/packs/` as Markdown/Excel files for SMEs, and answers are ingested
+  with `lmk answer`. Approvals (`lmk approve`) are recorded with the git identity.
 - **Stores:** embedded Kùzu (graph) and, if enabled, LanceDB or sqlite-vec (vectors). Both are rebuildable
   from `evidence/raw/` and `model/`.
 - **Secrets:** `env://` or the developer's Vault CLI session.
@@ -63,11 +65,19 @@ flowchart LR
 
 ```mermaid
 flowchart LR
+  subgraph Users["Client network / VPN"]
+    PPL[Operators, SMEs, approvers<br/>browser or lmk CLI]
+    PLAT[Platform operators]
+  end
   subgraph Client["Client cloud account / VPC"]
+    ING[Internal ingress<br/>client SSO]
     subgraph CP["Engagement control plane"]
+      API[Control API<br/>RBAC, audit]
+      CON[Web console + SME portal]
       ORC[Orchestrator<br/>Temporal + Postgres]
-      QB[Question Broker + SME portal<br/>client SSO]
+      QB[Question Broker]
       GIT[(Workspace git repo)]
+      TUI[Temporal UI]
     end
     subgraph EP["Execution plane (K8s)"]
       W[Worker pods<br/>one worktree each, egress allowlist]
@@ -78,6 +88,11 @@ flowchart LR
     SRC[Legacy estate]
     LLM[Private model endpoint]
   end
+  PPL --> ING --> CON --> API
+  ING --> API
+  PLAT -- operators group only --> TUI
+  API --> ORC
+  API --> QB
   REG[Kit registry<br/>vendor] -- pull pinned release --> ORC
   ORC -. opt-in anonymized metrics .-> TEL[Telemetry<br/>vendor]
   ORC --> W --> MCP --> SRC
@@ -88,19 +103,30 @@ flowchart LR
 ```
 
 - **Install:** one Terraform module (network, object store, Postgres, KMS, workload identity) plus one Helm
-  chart (orchestrator, broker/portal, worker controller, MCP gateway).
+  chart (Control API, console/portal, orchestrator, broker, worker controller, MCP gateway).
+- **Human access:** operators, SMEs and approvers use the web console or the `lmk` CLI in remote mode. Both
+  go through the Control API on one internal hostname (for example `lmk.acme.internal`) behind the client's
+  private ingress and SSO, with the same RBAC, and every console action has a CLI command. Nothing is
+  exposed publicly, and nothing calls in from the vendor. The Temporal UI is a separate endpoint for platform
+  operators only. See [17](17-human-interfaces.md).
 - **Orchestrator:** Temporal on client Postgres; engagements run for weeks with 4–16 parallel agents and need
   durable retries. Git stays the source of truth; Temporal holds leases and retry state, which can be rebuilt
   from git plus `.lmk/state/`.
 - **Workers:** short-lived sandboxed pods, one per agent task. Egress limited to the model endpoint, the MCP
   gateway and the target repo. Read-only source credentials; lab write credentials only for the capabilities
   in the Provisioning Grant.
+- **Worker image:** the worker runs the selected agent runtime itself, so the image contains the `lmk` worker
+  entrypoint, git, the target stack's toolchains and the runtime for every provider in
+  `agent_runtime` (including overrides): the headless CLI binary for CLI-driven runtimes (Copilot CLI, Codex
+  CLI, Claude Code) or the SDK package for in-process ones. Runtimes are configured for the private model
+  endpoint (BYOK), since worker egress does not allow the vendor's default endpoint. Cloud runtimes need
+  nothing in the image. The image is versioned and signed with the kit release.
 - **Secrets:** client Vault or cloud secret manager via workload identity; `vault://` references resolved on
   the worker, never in the control plane.
 - **Parity lab:** the legacy lab often sits on-prem, so the runner needs a private link to it and to the
   ephemeral target namespaces.
-- **Air-gapped clients:** mirror the kit registry into an internal OCI registry and git remote; telemetry is
-  off.
+- **Air-gapped clients:** mirror the kit registry (including worker images and the `lmk` CLI packages) into
+  an internal OCI registry, package repository and git remote; telemetry is off.
 
 ## 5. SaaS (split-plane)
 
@@ -113,6 +139,7 @@ flowchart LR
   subgraph Vendor["LMK cloud (multi-tenant)"]
     CPV[Control API + managed Temporal]
     UI[Console + SME portal]
+    CLI[lmk CLI, remote mode]
     RELAY[Job relay]
     REG[Kit registry + curator + benchmarks]
     BURST[Optional P7 cloud sandboxes]
@@ -127,13 +154,20 @@ flowchart LR
   CPV <--> RELAY
   RUN --> W --> ST
   W --> LAB
+  UI --> CPV
+  CLI --> CPV
   UI -. decrypt via client codec .-> RUN
+  CLI -. decrypt via client codec .-> RUN
   BURST -. P7 only, if code policy allows .-> CPV
 ```
 
 - **What the vendor sees:** phase graph, unit status, budgets, artifact pointers (`FEAT-012@sha`,
   `CRT-044`) and ciphertext. Workflow payloads are envelope-encrypted by a payload codec running in the
   client VPC with a client-held key; the SME portal decrypts in the browser through that codec.
+- **Human interfaces:** the hosted console and the `lmk` CLI in remote mode both call the vendor Control API,
+  with the client IdP federated for sign-in. The CLI decrypts client content through the same codec as the
+  browser, so reading question text or evidence needs a network path to the client VPC; statuses and counts
+  do not ([17 §5](17-human-interfaces.md#5-network-exposure-and-sign-in)).
 - **What stays in the client VPC:** raw evidence, DB samples, oracle recordings, source repos, secrets, graph
   and vector stores, parity lab, and the model endpoint for any phase that touches them.
 - **Runner:** polls for jobs over outbound TLS only, spawns worker pods, reports status. No inbound rules.
@@ -150,7 +184,7 @@ flowchart LR
 |---|---|---|---|---|
 | P0–P1 Intake, discovery, critique | Repos, DBs, APM, tickets, raw evidence | Laptop | In-VPC workers | In-VPC runner |
 | P1b–P2 Readiness, characterization | Lab admin, lab DB, clock, sinks | Laptop → lab over VPN | In-VPC workers | In-VPC runner |
-| P3–P5 Design, question pack, plan | Spec model, graph, SME portal | Laptop + Excel/Markdown | In-VPC workers + portal | In-VPC runner + hosted portal |
+| P3–P5 Design, question pack, plan | Spec model, graph, SME portal / CLI | Laptop + Excel/Markdown | In-VPC workers + portal / CLI | In-VPC runner + hosted portal / CLI |
 | P6 Foundation + pilot | Target repo, ephemeral env, oracle | Laptop + Docker | In-VPC workers | In-VPC runner |
 | P7 Feature factory | Target repo, spec slice, blueprint | 2–4 worktrees | 4–16 pods | In-VPC pods, or P7 burst |
 | P8–P10 Parity, release, operate | Ephemeral target, oracle, shadow traffic | Laptop runner | In-VPC pods | In-VPC runner + hosted approval gate |
@@ -181,6 +215,9 @@ store) and build code indexes as files.
   embedded store (LanceDB or sqlite-vec) plus BM25 keyword search. Embedding is sending data to a model, so
   `llm_data_policy` applies: embed only masked text, or use a locally hosted embedding model.
 
+Which agent runtimes are eligible in each mode (local SDKs vs cloud agents), how agents run in the
+background, and how users follow progress are covered in [15](15-agent-runtimes-and-progress.md).
+
 ## 9. Choosing a model endpoint
 
 Independent of the deployment mode, each engagement picks one of:
@@ -196,6 +233,8 @@ on the same endpoint class.
 
 ## 10. Packaging
 
-Container images (orchestrator, broker/portal, worker, runner, MCP gateway), a Helm chart, a Terraform
-module, the `lmk` CLI, and the plugin bundle (skills, agents, commands). All artifacts are signed and
-versioned with the kit; engagements pin a kit version.
+Container images (Control API, console/portal, orchestrator, broker, worker, runner, MCP gateway), a Helm
+chart, a Terraform module, the `lmk` CLI (signed `pipx` package plus standalone binaries for operators, SMEs
+and approvers; embedded and remote modes, see [17 §7](17-human-interfaces.md#7-distribution)), and the
+plugin bundle (skills, agents, commands). All artifacts are signed and versioned with the kit; engagements
+pin a kit version.

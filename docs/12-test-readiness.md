@@ -109,12 +109,16 @@ For each manifest item the planner tries, in order:
 
 ### Readiness pack properties
 
-- Sent to the environment owner as a form (HTML or spreadsheet) with one row per residual item: what is
-  needed, why (which scenarios and rules depend on it), the suggested way to provide it, and the fallback.
+- Sent to the environment owner as a form (console, HTML or spreadsheet) with one row per residual item: what
+  is needed, why (which scenarios and rules depend on it), the suggested way to provide it, and the fallback.
+  The same items can be worked from the CLI with `lmk readiness list --mine` and
+  `lmk readiness provide RDY-004`, which prompts for each field and runs the same live preflight
+  ([17 §4.4](17-human-interfaces.md#44-readiness-items-environment-owner)).
 - **Live preflight on submit:** each value is verified the moment it is entered. Can the account log in? Does
   it see the menus and actions the RBAC model predicts? Is the sandbox reachable? Does the file parse?
   Mistakes are caught in the same sitting instead of failing a run days later.
-- Credentials go straight into the vault (`vault://lmk/readiness/...`); they are never stored in git or pack files.
+- Credentials go straight into the vault (`vault://lmk/readiness/...`); they are never stored in git or pack
+  files. The CLI reads them with hidden input or `--from-vault`, never as command-line arguments.
 - Shows how much test coverage each item unlocks ("providing a bureau sandbox enables 37 scenarios across
   4 features") so owners can prioritize.
 

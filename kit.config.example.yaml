@@ -21,9 +21,30 @@ deployment:                        # docs/14-hosting-and-deployment.md
   kit_registry:
     url: oci://registry.lmk.dev/kit   # mirror internally for air-gapped clients
     pin: 0.1.0
+  control_api:                     # self-hosted and saas; console and remote CLI both use it (docs/17)
+    url: https://lmk.acme.internal # self-hosted: internal ingress only, no public endpoint
+    auth: { kind: oidc, issuer: https://login.acme.com, cli_flow: device-code }
+    service_token_scopes: [read, run]   # CI only; answer/provide/approve always need a named person
+
+access:                            # role -> client IdP groups (docs/17 §3); same RBAC in console and CLI
+  roles:
+    viewer: [lmk-viewers]
+    sme:business: [loan-ops-smes]
+    sme:security: [appsec]
+    environment-owner: [test-env-owners]
+    approver:release: [release-board]
+    approver:architecture: [enterprise-architects]   # used with autonomy: L2-supervised
+    approver:budget: [delivery-leads]
+    delivery-engineer: [lmk-delivery]
+  separation_of_duties: true       # the requester of a release cannot approve it
+  step_up_for: [approve]           # fresh MFA for approvals, in the console and the CLI
 
 agent_runtime:
-  provider: cursor-sdk             # cursor-sdk | claude-agent-sdk | openai-agents | codex
+  provider: cursor-sdk             # cursor-sdk | claude-agent-sdk | openai-agents | codex | copilot-sdk | copilot-cloud-agent
+  execution: local                 # local | cloud (for providers that support both, e.g. cursor-sdk)
+  overrides:                       # per-phase runtime (docs/15); cloud runtimes only for phases that need no internal access
+    # P7-feature-factory: { provider: copilot-cloud-agent }
+    # P8-parity: { provider: claude-agent-sdk }
   models:
     default: claude-opus
     bulk_extraction: claude-sonnet # cheaper model for high-volume extraction
@@ -142,6 +163,16 @@ critique:                          # per-phase critique loops (docs/13, workflow
 pilot:
   selection: auto                  # auto | FEAT-xxx
   skill_generation_min_occurrences: 3
+
+progress:                          # docs/15: how users follow the workflow
+  run_mode: detached               # detached (background process/service) | foreground
+  dashboard: { docs_site: true, web_console: true }   # web_console: self-hosted and saas modes
+  transcripts: { store: ".lmk/runs/", retention_days: 30 }   # stays inside the client boundary
+  notifications:
+    channels:
+      - { kind: slack, webhook: vault://lmk/notify/slack, min_severity: needs-human }
+      - { kind: email, to: [delivery-lead@acme.com], digest: daily }
+    notify_on: [question-pack-ready, readiness-pack-ready, unit-parked, phase-halted, release-approval-waiting, budget-80pct, runtime-failure]
 
 telemetry:
   share_anonymized_with_kit: true

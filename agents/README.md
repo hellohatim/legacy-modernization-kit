@@ -17,6 +17,7 @@ Rules that apply to every agent:
 | Card | Phase |
 |---|---|
 | [feature-cartographer](feature-cartographer.md) | P1 |
+| [spec-synthesizer](spec-synthesizer.md) | P1 (per feature; also the fixer in its critique loop) |
 | [readiness-planner](readiness-planner.md) | P1b (and before every parity run) |
 | [characterization-author](characterization-author.md) | P1b (plan-only), P2 |
 | [question-broker](question-broker.md) | P4 (continuous) |
@@ -27,5 +28,5 @@ Rules that apply to every agent:
 | [kit-curator](kit-curator.md) | P11 |
 
 Remaining roles (code-archaeologist, data-analyst, runtime-analyst, ticket-doc-miner, ui-cartographer,
-spec-synthesizer, solution-architect, diagram-author, planner, foundation-builder, reviewer,
+solution-architect, diagram-author, planner, foundation-builder, reviewer,
 release-manager, incident-fixer) follow the same format.

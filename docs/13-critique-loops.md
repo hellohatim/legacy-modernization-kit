@@ -93,6 +93,10 @@ default, so the work continues per the *assume and proceed* principle.
 A failing auto gate is treated the same way: its failed metrics become `blocker` findings and re-enter the
 loop, so every gate failure has a defined path instead of an implicit stop.
 
+A delivery engineer clears a parked unit or a halted phase from the console or the CLI
+(`lmk units --parked`, `lmk unit resume FEAT-017`, `lmk unit skip FEAT-017 --reason ...`,
+`lmk phase resume P6`); see [17 §4.6](17-human-interfaces.md#46-run-control-and-escalations-delivery-engineer).
+
 ## 6. What each phase is critiqued for
 
 Summary; the full criteria are in [`workflow/critique-rubrics.yaml`](../workflow/critique-rubrics.yaml).

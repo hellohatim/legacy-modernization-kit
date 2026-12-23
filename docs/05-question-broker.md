@@ -64,9 +64,12 @@ customer-facing outcomes, security/RBAC relaxations, data retention/deletion, an
   end-of-wave pack only if new escalations appeared.
 - Grouped **by SME role**, then by capability, so each SME only sees their section.
 - Each question fits on one card: context (2–3 lines), evidence, options, default pre-selected.
-  **"Accept all defaults in this section"** is a one-click action.
-- Formats: Markdown (git-reviewable), Excel/Google Sheet (business users), HTML form, or pushed as
-  Jira/ServiceNow sub-tasks. All formats round-trip back through `lmk answer`.
+  **"Accept all defaults in this section"** is a one-click action in the portal and one command in the CLI
+  (`lmk answer --pack pack-001 --section business --accept-defaults`).
+- Channels: the SME portal and the `lmk` CLI (`lmk questions list --mine`, `lmk questions show Q-017`,
+  `lmk answer Q-017 --option ...`) offer the same actions ([17 §4.2](17-human-interfaces.md#42-questions-smes)).
+  File formats for offline work: Markdown (git-reviewable), Excel/Google Sheet (business users), HTML form, or
+  pushed as Jira/ServiceNow sub-tasks. All formats round-trip back through `lmk answer`.
 - **Deadline + silent consent:** unanswered questions at the deadline are recorded as *default accepted*
   (configurable per category; `always_ask` items can be set to require explicit answers).
 - Estimated SME time is shown at the top (target: < 2 hours per SME role for a mid-size application).

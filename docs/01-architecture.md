@@ -31,6 +31,7 @@
 | P8 | **Idempotent, resumable phases** | Every phase reads/writes the workspace in git; any phase can be re-run after an upstream change. |
 | P9 | **Pluggable everything** | Sources, legacy tech packs, spec formats, target stacks and agent runtimes are plugins. |
 | P10 | **Measured self-improvement** | Kit changes are accepted only if they improve benchmark scores without regressions. |
+| P11 | **Interface parity** | Every human action in the web console has an `lmk` CLI command, for every role; both are clients of one Control API. |
 
 ## 3. Logical architecture
 
@@ -107,7 +108,10 @@ flowchart LR
 | Component | Responsibility | Implementation notes |
 |---|---|---|
 | **Orchestrator** | Executes `workflow/pipeline.yaml` as a durable state machine; schedules agents; enforces gates; resumes after failure. | Temporal / LangGraph / lightweight custom engine. State checkpointed in `.lmk/state/` and git commits per phase. |
-| **Agent runtime adapter** | Runs an agent role with a prompt, tools and a contract (inputs/outputs schema). | Adapters for Cursor SDK (local + cloud agents), Claude Agent SDK, OpenAI Agents, Codex. Selected in config. |
+| **Control API** | The only write path for people: answers, readiness items, approvals, run control, budgets. Enforces RBAC and audits every action. | Self-hosted and SaaS; in local mode the CLI calls the same operations in-process. OpenAPI-defined; each human action maps to a console route and a CLI command. See [17](17-human-interfaces.md). |
+| **Web console + SME portal** | Progress, inbox, question cards, readiness forms, approval queue, budget controls. | Self-hosted (internal ingress, client SSO) and SaaS. Client of the Control API only. |
+| **`lmk` CLI** | Same actions as the console for every role (operators, SMEs, environment owners, approvers), plus local runs. | Embedded mode (local, over the workspace) or remote mode (Control API, OIDC device-code login). See [17](17-human-interfaces.md). |
+| **Agent runtime adapter** | Runs an agent role with a prompt, tools and a contract (inputs/outputs schema). | Adapters for Cursor SDK (local + cloud agents), Claude Agent SDK, OpenAI Agents, Codex, GitHub Copilot SDK (local) and Copilot cloud agent. VS Code Copilot is supported as an interactive client via MCP + custom agents. Selected per engagement or per phase in config. See [15](15-agent-runtimes-and-progress.md). |
 | **Tool plane (MCP)** | Uniform tool access for agents. | MCP servers: GitHub, Jira/ServiceNow, Datadog/Splunk/ELK/OTel, read-only SQL, Mongo, Playwright, diagram renderer, LMK graph query. |
 | **Connectors** | Pull raw evidence from each source. | Read-only credentials, incremental sync, PII masking at ingestion. |
 | **Legacy tech packs** | Parsers, pattern catalogs and extraction skills for a legacy platform. | e.g. `java-spring-mvc`, `java-struts`, `dotnet-webforms`, `dotnet-wcf`, `cobol-cics-jcl`, `oracle-forms-plsql`, `php-laravel`, `vb6`, `powerbuilder`. |
@@ -162,7 +166,8 @@ modernization-<app>/
 ├── kit.config.yaml
 ├── .lmk/
 │   ├── state/                 # orchestrator run state, phase checkpoints
-│   ├── ledger.jsonl           # append-only event log (also feeds kit telemetry)
+│   ├── ledger.jsonl           # append-only run/phase/critique event log (schemas/run-event.schema.json)
+│   ├── runs/                  # per-run transcripts (stay in the client boundary, retention-limited)
 │   └── cache/
 ├── evidence/
 │   ├── raw/                   # harvested, masked raw evidence (git-lfs or object store pointer)
@@ -182,6 +187,7 @@ modernization-<app>/
 │   ├── open/Q-*.yaml
 │   ├── packs/pack-001.{md,xlsx,html}
 │   └── answers/
+├── approvals/                 # gate decisions (release, architecture, budget): approver, time, comment
 ├── plan/                      # waves, task graph, foundation epic
 ├── parity/
 │   ├── scenarios/SCN-*.yaml   # business-level golden scenarios
@@ -226,3 +232,8 @@ Where the components run (local, self-hosted, SaaS split-plane) is described in
 - Option to run models in a private endpoint / VPC; per-source "may be sent to LLM" policy flags.
 - Parity environments use masked or synthetic data snapshots.
 - Every agent action is logged to `.lmk/ledger.jsonl` (who/what/why/evidence) for audit.
+- People act only through the Control API, whether from the console or the CLI: same RBAC (roles mapped to
+  client IdP groups), the same audit record with actor and channel, separation of duties for release
+  approvals, and no service token can answer questions or approve gates ([17](17-human-interfaces.md)).
+- In self-hosted mode the console and Control API sit behind the client's internal ingress and SSO only; the
+  Temporal UI is restricted to platform operators.

@@ -1,0 +1,278 @@
+"""Orchestration engine: runs agents (with retries, validation and scope enforcement), schedules units in
+parallel, checkpoints to git, and records everything in the ledger."""
+from __future__ import annotations
+
+import concurrent.futures as cf
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from .config import Config
+from .evidence import EvidenceResolver
+from .gitops import WorkspaceGit
+from .ledger import Ledger
+from .prompts import compose
+from .runtimes import Adapter, RunRequest, default_registry
+from .scope import changed, is_allowed, tree_stat
+from .state import State
+from .util import now_iso, truncate
+from .workspace import Workspace
+
+
+PROTECTED = ("evidence/raw/", "kit.config.yaml", ".gitignore")
+KNOWN_TOP = {"model", "critique", "questions", "evidence", "reports"}
+
+
+class Halt(Exception):
+    """Base class for controlled stops."""
+
+
+class WaitingManual(Halt):
+    def __init__(self, prompt: str, outputs: list[str]):
+        super().__init__(f"waiting for manual agent work: {prompt}")
+        self.prompt, self.outputs = prompt, outputs
+
+
+class BudgetExhausted(Halt):
+    pass
+
+
+class StopRequested(Halt):
+    pass
+
+
+@dataclass
+class AgentSpec:
+    role: str
+    kind: str                       # producer | critic
+    phase: str
+    unit: str
+    prompt: str                     # task body; the role header and ground rules are added by `compose`
+    outputs: list[str]              # allowed write paths: files, or directories ending with '/'
+    required: list[str] | None = None   # files that must exist afterwards (default: every non-directory output)
+    validate: Callable[[], list[str]] | None = None
+    round: int = 1
+    fresh: bool = False             # outputs must be newly written (fix / re-run rounds)
+    manual_key: str = ""
+
+
+@dataclass
+class AgentResult:
+    ok: bool
+    errors: list[str] = field(default_factory=list)
+    run_id: str = ""
+    status: str = ""
+
+
+class Engine:
+    def __init__(self, ws: Workspace, cfg: Config | None = None, registry: dict[str, Adapter] | None = None):
+        self.ws = ws
+        self.cfg = cfg or Config.load(ws.config_file)
+        self.state = State(ws)
+        self.engagement = self.cfg.get("engagement.name", "engagement")
+        self.ledger = Ledger(ws, self.engagement)
+        self.registry = registry or default_registry()
+        self.git = WorkspaceGit(ws.root)
+        self.resolver = EvidenceResolver(ws, self.cfg.get("discovery.max_evidence_range_lines", 80))
+        self._active: dict[str, list[str]] = {}
+        self._active_lock = threading.Lock()
+        self.stop_file = ws.lmk / "STOP"
+
+    # ------------------------------------------------------------------ helpers
+    def check_stop(self) -> None:
+        if self.stop_file.exists():
+            raise StopRequested("stop requested")
+
+    def adapter_for(self, kind: str) -> tuple[str, Adapter]:
+        key = "critic_provider" if kind == "critic" else "provider"
+        name = self.cfg.get(f"agent_runtime.{key}", "manual")
+        if name not in self.registry:
+            raise RuntimeError(f"unknown agent runtime '{name}' (available: {', '.join(sorted(self.registry))})")
+        return name, self.registry[name]
+
+    def model_for(self, provider: str, kind: str) -> str | None:
+        models = self.cfg.get("agent_runtime.models", {}) or {}
+        return models.get(f"{provider}:{kind}") or models.get(provider) or models.get(kind)
+
+    def checkpoint(self, message: str) -> None:
+        sha = self.git.checkpoint(message)
+        if sha:
+            self.ledger.emit("decision", summary=f"checkpoint {sha}: {message}")
+
+    # ------------------------------------------------------------------ agents
+    def _outputs_ok(self, spec: AgentSpec) -> list[str]:
+        problems = []
+        for rel in (spec.required if spec.required is not None else [o for o in spec.outputs if not o.endswith("/")]):
+            if not (self.ws.root / rel).is_file():
+                problems.append(f"required output file was not written: {rel}")
+        if not problems and spec.validate:
+            problems = spec.validate()
+        return problems
+
+    def run_agent(self, spec: AgentSpec) -> AgentResult:
+        self.check_stop()
+        provider, adapter = self.adapter_for(spec.kind)
+        retries = int(self.cfg.get("agent_runtime.retries", 1))
+        feedback: list[str] = []
+        last = AgentResult(ok=False, errors=["not run"])
+        for attempt in range(1, retries + 2):
+            self.check_stop()
+            if self.state.data["counters"].get("runs", 0) >= int(self.cfg.get("agent_runtime.max_agent_runs", 400)):
+                self.ledger.emit("budget.exhausted", phase=spec.phase, unit=spec.unit, summary="max_agent_runs reached", needs_human=True)
+                raise BudgetExhausted("agent_runtime.max_agent_runs reached")
+            run_n = self.state.next_id("runs")
+            run_id = f"RUN-{run_n:04d}"
+            run_dir = self.ws.runs_dir / run_id
+            run_dir.mkdir(parents=True, exist_ok=True)
+            prompt_path = run_dir / "prompt.md"
+            prompt_path.write_text(compose(self.ws, spec.role, spec.prompt, spec.outputs, feedback), encoding="utf-8", newline="\n")
+            ctx = dict(phase=spec.phase, unit=spec.unit, round=spec.round, agent_role=spec.role)
+            runtime = {"provider": provider, "execution": getattr(adapter, "execution", "local"), "run_id": run_id,
+                       **({"model": self.model_for(provider, spec.kind)} if self.model_for(provider, spec.kind) else {})}
+
+            if provider == "manual":
+                return self._manual(spec, run_id, prompt_path, ctx, runtime)
+
+            self.ledger.emit("run.started", status="creating", runtime=runtime, refs=[f".lmk/runs/{run_id}"],
+                             summary=f"{spec.role} ({spec.kind}) attempt {attempt}", **ctx)
+
+            def emit(ev_type: str, **fields: Any) -> None:
+                self.ledger.emit(ev_type, runtime=runtime, **ctx, **fields)
+
+            before = tree_stat(self.ws.root)
+            with self._active_lock:
+                self._active[run_id] = list(spec.outputs)
+            try:
+                emit("run.status", status="running")
+                req = RunRequest(run_id=run_id, role=spec.role, phase=spec.phase, unit=spec.unit, prompt_path=prompt_path,
+                                 cwd=self.ws.root, run_dir=run_dir, timeout_s=int(self.cfg.get("agent_runtime.timeout_s", 1800)),
+                                 model=self.model_for(provider, spec.kind), round=spec.round)
+                res = adapter.run(req, emit)
+            finally:
+                with self._active_lock:
+                    self._active.pop(run_id, None)
+            after = tree_stat(self.ws.root)
+
+            violations = self._enforce_scope(spec, run_id, before, after, ctx)
+            usage = {k: v for k, v in (res.usage or {}).items() if k in ("input_tokens", "output_tokens", "duration_ms")}
+            if res.cost_usd is not None:
+                usage["cost_usd"] = res.cost_usd
+            if res.status != "finished":
+                errors = [f"{provider} run {res.status}: {res.error}"]
+                self.ledger.emit("run.finished", status="error" if res.status == "error" else "expired", raw_status=res.raw_status,
+                                 summary=truncate(errors[0], 200), usage=usage or None, runtime=runtime, **ctx)
+                last = AgentResult(False, errors, run_id, res.status)
+                feedback = []
+                continue
+            problems = violations + self._outputs_ok(spec)
+            self.ledger.emit("run.finished", status="finished" if not problems else "error", raw_status=res.raw_status,
+                             summary=truncate(res.final_text or "finished", 160) if not problems else truncate("; ".join(problems), 200),
+                             usage=usage or None, runtime=runtime, **ctx)
+            if not problems:
+                return AgentResult(True, [], run_id, "finished")
+            last = AgentResult(False, problems, run_id, "invalid")
+            feedback = problems
+        return last
+
+    def _enforce_scope(self, spec: AgentSpec, run_id: str, before: dict, after: dict, ctx: dict) -> list[str]:
+        # Units run in parallel and the engine itself writes other units' files meanwhile, so the guard protects what an agent
+        # must never touch: the read-only source snapshot and the config, and removes stray files in unknown places.
+        modified, deleted, added = changed(before, after)
+        allowed = list(spec.outputs)
+        bad_mod = [p for p in modified + deleted if p.startswith(PROTECTED) and not is_allowed(p, allowed)]
+        bad_add = [p for p in added if not is_allowed(p, allowed)
+                   and (p.startswith(PROTECTED) or "/" not in p or p.split("/", 1)[0] not in KNOWN_TOP)]
+        problems: list[str] = []
+        if bad_mod:
+            failed = self.git.restore(bad_mod)
+            self.ledger.emit("run.status", summary=f"scope violation: modified/deleted {len(bad_mod)} file(s) outside scope, restored",
+                             refs=bad_mod[:10], needs_human=True, **ctx)
+            problems.append("you modified files outside your assigned outputs (reverted): " + ", ".join(bad_mod[:5])
+                            + (f"; could not restore: {failed}" if failed else ""))
+        for p in bad_add:
+            try:
+                (self.ws.root / p).unlink()
+            except OSError:
+                pass
+        if bad_add:
+            self.ledger.emit("run.status", summary=f"removed {len(bad_add)} stray file(s) written outside scope", refs=bad_add[:10], **ctx)
+        return problems
+
+    def _manual(self, spec: AgentSpec, run_id: str, prompt_path: Path, ctx: dict, runtime: dict) -> AgentResult:
+        key = spec.manual_key or f"{spec.role}:{spec.kind}:{spec.round}"
+        unit = self.state.unit(spec.phase, spec.unit)
+        manual = unit.setdefault("manual", {})
+        rec = manual.get(key)
+        if rec:
+            written = rec["written_ns"]
+            outs = [o for o in spec.outputs if not o.endswith("/")]
+            fresh = all((self.ws.root / o).is_file() and (self.ws.root / o).stat().st_mtime_ns > written for o in outs)
+            if fresh:
+                problems = self._outputs_ok(spec)
+                if not problems:
+                    manual.pop(key, None)
+                    self.state.save()
+                    self.ledger.emit("run.finished", status="finished", summary="manual output accepted", runtime=runtime, **ctx)
+                    return AgentResult(True, [], rec["run_id"], "finished")
+                self._reprompt(spec, key, rec, problems, ctx, runtime)  # always raises WaitingManual
+            raise WaitingManual(rec["prompt"], outs)
+        rel = self.ws.rel(prompt_path)
+        manual[key] = {"run_id": run_id, "prompt": rel, "written_ns": time.time_ns()}
+        self.state.set_unit(spec.phase, spec.unit, "waiting", manual=manual)
+        self.ledger.emit("run.status", status="waiting_for_input", runtime=runtime, needs_human=True, refs=[rel],
+                         summary=f"manual step: run the prompt {rel} with any agent, then `lmk run` again", **ctx)
+        raise WaitingManual(rel, [o for o in spec.outputs if not o.endswith("/")])
+
+    def _reprompt(self, spec, key, rec, problems, ctx, runtime):
+        prompt = self.ws.root / rec["prompt"]
+        prompt.write_text(prompt.read_text(encoding="utf-8") + "\n\n## Validation problems with your previous output - fix them\n"
+                          + "\n".join(f"- {p}" for p in problems) + "\n", encoding="utf-8")
+        rec["written_ns"] = time.time_ns()
+        self.state.save()
+        self.ledger.emit("run.status", status="waiting_for_input", runtime=runtime, needs_human=True, refs=[rec["prompt"]],
+                         summary="manual output failed validation: " + truncate("; ".join(problems), 160), **ctx)
+        raise WaitingManual(rec["prompt"], [o for o in spec.outputs if not o.endswith("/")])
+
+    # ------------------------------------------------------------------ scheduling
+    def parallel(self, items: list[Any], fn: Callable[[Any], Any], workers: int | None = None) -> list[tuple[Any, Any, BaseException | None]]:
+        """Run fn(item) for every item with bounded parallelism. Returns (item, result, exception) triples.
+        Halt exceptions stop scheduling new items and are re-raised after in-flight work finishes."""
+        workers = workers or int(self.cfg.get("agent_runtime.max_parallel_agents", 3))
+        if self.cfg.get("agent_runtime.provider") == "manual" or self.cfg.get("agent_runtime.critic_provider") == "manual":
+            workers = 1
+        results: list[tuple[Any, Any, BaseException | None]] = []
+        halt: Halt | None = None
+        with cf.ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            pending: dict[cf.Future, Any] = {}
+            queue = list(items)
+            while queue or pending:
+                while queue and len(pending) < workers and halt is None:
+                    item = queue.pop(0)
+                    pending[pool.submit(fn, item)] = item
+                if not pending:
+                    break
+                done, _ = cf.wait(list(pending), return_when=cf.FIRST_COMPLETED)
+                for fut in done:
+                    item = pending.pop(fut)
+                    try:
+                        results.append((item, fut.result(), None))
+                    except Halt as h:
+                        halt = halt or h
+                        results.append((item, None, h))
+                    except BaseException as exc:  # noqa: BLE001 - unit failure must not kill siblings
+                        results.append((item, None, exc))
+                if halt is not None:
+                    queue.clear()
+        if halt is not None:
+            raise halt
+        return results
+
+    def unit_done(self, phase: str, unit: str, **extra: Any) -> None:
+        self.state.set_unit(phase, unit, "done", **extra)
+        self.ledger.emit("unit.finished", phase=phase, unit=unit, summary=extra.get("summary"))
+
+    def unit_started(self, phase: str, unit: str) -> None:
+        self.state.set_unit(phase, unit, "running", started=now_iso())
+        self.ledger.emit("unit.started", phase=phase, unit=unit)

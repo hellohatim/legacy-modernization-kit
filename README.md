@@ -45,6 +45,9 @@ parity** — with the smallest possible amount of human (SME) time.
 | 12 | [Test Readiness](docs/12-test-readiness.md) | Getting test accounts, data, sandboxes and other oracle prerequisites upfront |
 | 13 | [Critique Loops](docs/13-critique-loops.md) | Independent critic + fix rounds per phase before its gate; stop rules, disputes, escalation |
 | 14 | [Hosting & Deployment](docs/14-hosting-and-deployment.md) | Kit vs engagement control planes; local, self-hosted and SaaS (split-plane) modes; storage and model endpoint choices |
+| 15 | [Agent Runtimes & Progress](docs/15-agent-runtimes-and-progress.md) | Runtime adapters (Cursor, Claude, OpenAI, Codex, Copilot), background execution, how users follow the workflow |
+| 16 | [Local Mode](docs/16-local-mode.md) | **Runnable today**: the `lmk` CLI driving Copilot/Codex/Claude CLIs through intake, discovery and the question pack, with critique loops |
+| 17 | [Human Interfaces](docs/17-human-interfaces.md) | Web console and `lmk` CLI parity for operators, SMEs, environment owners and approvers; roles, sign-in, exposure, audit |
 
 ## Scaffold
 
@@ -68,4 +71,14 @@ lmk run --until release                      # P5–P8: plan, foundation, pilot,
 lmk release --wave 1                         # P9: strangler cutover (human approval gate)
 lmk operate                                  # P10: incident → repro vs legacy → spec delta → fix
 lmk retro                                    # P11: kit self-improvement proposals
+```
+
+Self-hosted and SaaS engagements use the same commands in remote mode against the engagement's Control API.
+Every console action has a CLI counterpart, for SMEs and approvers too ([17](docs/17-human-interfaces.md)):
+
+```bash
+lmk login https://lmk.acme.internal          # client SSO (device code)
+lmk inbox                                    # what is waiting on me
+lmk answer Q-017 --option add-senior-tier    # SME answers one question
+lmk approve REL-wave-1 --comment "go"        # release approver signs off wave 1
 ```

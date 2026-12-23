@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lmk.dev/schemas/run-event.schema.json",
+  "title": "LMK Run Event",
+  "description": "One line of .lmk/ledger.jsonl. Adapters normalize each agent runtime's events into this shape; the orchestrator adds phase/unit/critique/gate events; the Control API adds human.* events (docs/17 §6).",
+  "type": "object",
+  "required": ["ts", "engagement", "type"],
+  "properties": {
+    "ts": { "type": "string", "format": "date-time" },
+    "engagement": { "type": "string" },
+    "type": {
+      "enum": [
+        "phase.started", "phase.finished", "phase.halted",
+        "unit.started", "unit.finished", "unit.parked", "unit.escalated",
+        "critique.round", "critique.finding", "gate.passed", "gate.failed",
+        "question.raised", "question.pack_sent", "question.answered",
+        "run.started", "run.status", "run.message", "run.tool_call", "run.usage", "run.request", "run.finished",
+        "budget.warning", "budget.exhausted", "decision",
+        "human.answer", "human.readiness_provided", "human.approval", "human.rejection",
+        "human.run_control", "human.unit_control", "human.budget_change", "human.pack_control"
+      ]
+    },
+    "actor": {
+      "type": "object",
+      "description": "Set on human.* events: who acted, in which role, through which client.",
+      "required": ["id", "channel"],
+      "properties": {
+        "id": { "type": "string", "description": "IdP subject, or git identity in local mode" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "description": "Role used for the action, e.g. sme:business, approver:release" },
+        "channel": { "enum": ["console", "cli", "file-import", "api"] }
+      }
+    },
+    "comment": { "type": "string", "description": "Comment or reason given with a human action. No secrets." },
+    "phase": { "type": "string", "description": "Pipeline phase id, e.g. P2-characterization" },
+    "unit": { "type": "string", "description": "app, FEAT-*, wave-*, or incident id" },
+    "round": { "type": "integer", "minimum": 1, "description": "Critique or fix round" },
+    "agent_role": { "type": "string" },
+    "runtime": {
+      "type": "object",
+      "properties": {
+        "provider": { "enum": ["cursor-sdk", "claude-agent-sdk", "openai-agents", "codex", "copilot-sdk", "copilot-cloud-agent", "copilot", "claude", "manual"], "description": "copilot/codex/claude = headless CLI runtimes (local mode); manual = human-in-the-loop" },
+        "execution": { "enum": ["local", "cloud"] },
+        "run_id": { "type": "string", "description": "Runtime-native run or task id, used to reattach" },
+        "model": { "type": "string" }
+      }
+    },
+    "status": {
+      "enum": ["creating", "running", "waiting_for_input", "waiting_for_background_work", "finished", "error", "cancelled", "expired"],
+      "description": "Normalized run status. Raw runtime status is kept in raw_status."
+    },
+    "raw_status": { "type": "string" },
+    "summary": { "type": "string", "description": "One-line human-readable summary. No evidence excerpts or secrets." },
+    "tool": { "type": "object", "properties": { "name": { "type": "string" }, "status": { "enum": ["running", "completed", "error"] } } },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "input_tokens": { "type": "integer" },
+        "output_tokens": { "type": "integer" },
+        "cost_usd": { "type": "number" },
+        "duration_ms": { "type": "integer" }
+      }
+    },
+    "refs": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Artifact ids or paths: FEAT-*, Q-*, CRT-*, PR URLs, transcript path under .lmk/runs/"
+    },
+    "needs_human": { "type": "boolean", "description": "True if this event should reach the notification channel" }
+  }
+}

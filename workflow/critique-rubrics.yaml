@@ -23,6 +23,8 @@ rubrics:
       - { id: D7, check: deterministic, severity: major,   statement: "Claims with confidence >= 0.9 are corroborated by at least two independent source types." }
       - { id: D8, check: probe,         severity: major,   statement: "The RBAC matrix agrees with the per-role UI crawl and with runtime principals." }
       - { id: D9, check: judgment,      severity: minor,   statement: "Feature names and descriptions use the glossary's business vocabulary, not code identifiers." }
+      - { id: D10, check: deterministic, severity: major,  statement: "Completeness: every entry point of the feature is represented by at least one rule, permission or data effect that cites its code (or the code of a server action it invokes)." }
+      - { id: D11, check: judgment,      severity: major,  statement: "Feature boundaries are cohesive: a feature groups entry points that share data, actors and a user goal; there is no catch-all feature and no capability split across features without a reason." }
 
   P1b-readiness:
     unit: app
