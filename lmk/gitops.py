@@ -15,6 +15,9 @@ GITIGNORE = """# LMK workspace
 .lmk/state/*.tmp
 .tmp-*
 __pycache__/
+.lmk/env/
+env/
+target/*/target/
 """
 
 _BASE = ["-c", "user.name=lmk", "-c", "user.email=lmk@localhost", "-c", "commit.gpgsign=false",
@@ -56,6 +59,13 @@ class WorkspaceGit:
                 return None
             self._git("commit", "-q", "-m", message)
             return self._git("rev-parse", "--short", "HEAD").stdout.strip()
+
+    def dirty(self, prefixes: list[str]) -> list[str]:
+        """Paths under `prefixes` that differ from HEAD (modified, added or deleted)."""
+        if not self.enabled:
+            return []
+        out = self._git("status", "--porcelain", "--untracked-files=all", "--", *prefixes).stdout
+        return [line[3:].strip().strip('"') for line in out.splitlines() if line.strip()]
 
     def restore(self, paths: list[str]) -> list[str]:
         """Restore tracked files to HEAD; returns the paths that could not be restored."""

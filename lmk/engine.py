@@ -22,7 +22,7 @@ from .workspace import Workspace
 
 
 PROTECTED = ("evidence/raw/", "kit.config.yaml", ".gitignore")
-KNOWN_TOP = {"model", "critique", "questions", "evidence", "reports"}
+KNOWN_TOP = {"model", "critique", "questions", "evidence", "reports", "parity", "design", "plan", "target"}
 
 
 class Halt(Exception):
@@ -56,6 +56,8 @@ class AgentSpec:
     round: int = 1
     fresh: bool = False             # outputs must be newly written (fix / re-run rounds)
     manual_key: str = ""
+    allow_commands: list[str] = field(default_factory=list)   # e.g. ["cargo"] for builders; everything else stays denied
+    retries: int | None = None      # overrides agent_runtime.retries for this spec
 
 
 @dataclass
@@ -108,13 +110,16 @@ class Engine:
             if not (self.ws.root / rel).is_file():
                 problems.append(f"required output file was not written: {rel}")
         if not problems and spec.validate:
-            problems = spec.validate()
+            try:
+                problems = spec.validate()
+            except Exception as e:  # e.g. the agent wrote malformed YAML: feed it back instead of crashing the phase
+                problems = [f"output could not be parsed or validated: {str(e)[:300]}"]
         return problems
 
     def run_agent(self, spec: AgentSpec) -> AgentResult:
         self.check_stop()
         provider, adapter = self.adapter_for(spec.kind)
-        retries = int(self.cfg.get("agent_runtime.retries", 1))
+        retries = spec.retries if spec.retries is not None else int(self.cfg.get("agent_runtime.retries", 1))
         feedback: list[str] = []
         last = AgentResult(ok=False, errors=["not run"])
         for attempt in range(1, retries + 2):
@@ -127,7 +132,8 @@ class Engine:
             run_dir = self.ws.runs_dir / run_id
             run_dir.mkdir(parents=True, exist_ok=True)
             prompt_path = run_dir / "prompt.md"
-            prompt_path.write_text(compose(self.ws, spec.role, spec.prompt, spec.outputs, feedback), encoding="utf-8", newline="\n")
+            prompt_path.write_text(compose(self.ws, spec.role, spec.prompt, spec.outputs, feedback, spec.allow_commands),
+                                   encoding="utf-8", newline="\n")
             ctx = dict(phase=spec.phase, unit=spec.unit, round=spec.round, agent_role=spec.role)
             runtime = {"provider": provider, "execution": getattr(adapter, "execution", "local"), "run_id": run_id,
                        **({"model": self.model_for(provider, spec.kind)} if self.model_for(provider, spec.kind) else {})}
@@ -148,7 +154,11 @@ class Engine:
                 emit("run.status", status="running")
                 req = RunRequest(run_id=run_id, role=spec.role, phase=spec.phase, unit=spec.unit, prompt_path=prompt_path,
                                  cwd=self.ws.root, run_dir=run_dir, timeout_s=int(self.cfg.get("agent_runtime.timeout_s", 1800)),
-                                 model=self.model_for(provider, spec.kind), round=spec.round)
+                                 model=self.model_for(provider, spec.kind), round=spec.round,
+                                 stall_s=int(self.cfg.get("agent_runtime.stall_timeout_s", 600)),
+                                 effort=(self.cfg.get("agent_runtime.effort", {}) or {}).get(f"{provider}:{spec.kind}")
+                                 or (self.cfg.get("agent_runtime.effort", {}) or {}).get(provider),
+                                 allow_commands=list(spec.allow_commands))
                 res = adapter.run(req, emit)
             finally:
                 with self._active_lock:

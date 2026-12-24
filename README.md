@@ -61,6 +61,18 @@ stacks/                         # target stack profiles (react-nestjs-mongo is t
 agents/                         # agent role cards (prompts + tools + contracts)
 ```
 
+## Try it now (local mode, implemented)
+
+```bash
+pip install -e .                             # installs the `lmk` command (Python 3.10+)
+lmk init C:\path\to\your\app                 # workspace outside the app; the app is never written
+lmk doctor --smoke                           # checks git + Copilot/Codex/Claude CLIs with a trivial agent task
+lmk run --until P1 --detach && lmk watch     # intake + discovery with critique loops, background, live progress
+```
+
+Today this covers P0 intake, P1 discovery (TypeScript/Next.js/Prisma harvester) and the P4 question pack, with critique
+loops on each. Details, safety model and limits: [16](docs/16-local-mode.md). The rest of the pipeline below is the target design.
+
 ## Quick start (target CLI experience)
 
 ```bash

@@ -38,6 +38,7 @@ agent_runtime:
   retries: 1
   max_agent_runs: 400
   models: {{}}                    # optional, e.g. {{copilot: gpt-5, codex: gpt-5-codex}}
+  effort: {{}}                    # optional reasoning effort, e.g. {{codex: medium}} (lower = faster critic rounds)
 
 sources:
   repos:
@@ -216,12 +217,12 @@ def cmd_stop(args) -> int:
         for pid_, units in st.data["units"].items():
             for u, v in units.items():
                 if v.get("status") == "running":
-                    st.set_unit(pid_, u, "pending")
+                    st.set_unit(pid_, u, "interrupted")
         for ph, v in st.data["phases"].items():
             if v.get("status") == "running":
                 st.set_phase(ph, "halted", reason="killed")
         eng.ledger.emit("phase.halted", summary="run killed by `lmk stop --now`")
-        print("run killed; interrupted units were reset to pending")
+        print("run killed; interrupted units keep their valid artifacts and resume at their critique loop on the next `lmk run`")
     else:
         print("stop requested: the run finishes in-flight agents, then halts (use --now to kill immediately)")
     return 0
@@ -231,6 +232,9 @@ def cmd_stop(args) -> int:
 def _active_runs(events: list[dict]) -> dict[str, dict]:
     runs: dict[str, dict] = {}
     for e in events:
+        if e["type"] == "phase.halted":  # the orchestrator stopped; runs it never closed are not in flight any more
+            runs = {k: v for k, v in runs.items() if v.get("phase") != e.get("phase")}
+            continue
         rid = (e.get("runtime") or {}).get("run_id")
         if not rid:
             continue
@@ -260,7 +264,7 @@ def cmd_status(args) -> int:
         print(f"\n{pid_:<18} {p['status']:<8} {desc}" + (f"  - {p.get('error') or p.get('reason') or p.get('waiting_on') or ''}" if p["status"] in ("failed", "halted", "waiting") else ""))
         for uid, u in st.units(pid_).items():
             extra = []
-            for k in ("critique", "rounds", "open_findings", "confidence", "rules"):
+            for k in ("critique", "rounds", "open_findings", "confidence", "rules", "scenarios", "parity"):
                 if u.get(k) is not None:
                     extra.append(f"{k}={u[k]}")
             line = f"   {uid:<34} {u['status']:<8} " + " ".join(extra)
@@ -380,9 +384,10 @@ def cmd_retry(args) -> int:
     targets = [args.unit] if args.unit else list(units)
     for u in targets:
         if u in units:
-            st.set_unit(pid, u, "pending")
+            st.data["units"][pid][u] = {"status": "pending"}  # drop the previous attempt's results (critique, rounds, ...)
+            st.save()
             units_dir = ws.critique / pid / u
-            if args.fresh and units_dir.exists():
+            if units_dir.exists():  # a retry starts the unit over; the old critique history stays in git
                 import shutil
                 shutil.rmtree(units_dir)
     st.set_phase(pid, "pending")
@@ -391,6 +396,61 @@ def cmd_retry(args) -> int:
         if st.phase(lp).get("status") == "done":
             st.set_phase(lp, "pending")
     print(f"{pid}: {', '.join(targets) or 'phase'} reset to pending")
+    return 0
+
+
+def cmd_reopen(args) -> int:
+    """Resume finished units with their work and critique history (unlike retry, which starts them over)."""
+    ws, eng = _load(args)
+    pid = resolve_phase(args.phase)
+    st = eng.state
+    units = st.units(pid)
+    targets = [args.unit] if args.unit else [u for u, d in units.items() if d.get("critique") == "escalated"]
+    for u in targets:
+        if u not in units:
+            print(f"unknown unit {u} in {pid}", file=sys.stderr)
+            return 2
+        st.data["units"][pid][u]["status"] = "pending"
+        st.data["units"][pid][u].pop("amended", None)  # automatic scenario amendment runs once per unit; a reopen allows one more
+    st.save()
+    st.set_phase(pid, "pending")
+    for lp in phase_ids()[phase_ids().index(pid) + 1:]:
+        if st.phase(lp).get("status") == "done":
+            st.set_phase(lp, "pending")
+    print(f"{pid}: reopened {', '.join(targets) or 'nothing (no escalated units)'}; work and findings kept")
+    return 0
+
+
+def cmd_env(args) -> int:
+    from .env import EnvError, LocalEnv, extend_tool_path
+    from .phases.p1b import load_dataset
+    ws, eng = _load(args)
+    extend_tool_path()
+    env = LocalEnv(eng)
+    try:
+        if args.action == "down":
+            env.down()
+            print("stopped the legacy and target servers and removed the database container")
+            return 0
+        if args.action == "up":
+            env.db.up()
+            problems = load_dataset(eng, env)
+            if problems:
+                print("error: " + "; ".join(problems))
+                return 1
+            if args.target:
+                ok, log = env.build_target()
+                if not ok:
+                    print("target build failed:\n" + log[-2000:])
+                    return 1
+                env.target().start()
+        print(f"database  {env.db.name}: {'running' if env.db.running() else 'stopped'} on 127.0.0.1:{env.db.port} (synthetic data only)")
+        for s in (env.legacy(), env.target()):
+            print(f"{s.name:<9} {'up' if s.healthy() else 'down':<5} {s.base_url}   log: {ws.rel(s.log)}")
+        print("test tokens: parity/fixtures/tokens.yaml (send as 'Authorization: Bearer <token>')")
+    except EnvError as exc:
+        print(f"error: {exc}")
+        return 1
     return 0
 
 
@@ -415,7 +475,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_doctor)
 
     s = sub.add_parser("run", help="run the pipeline (resumes where it stopped)")
-    s.add_argument("--until", help="stop after this phase (P0, P1, P4)"); s.add_argument("--only", help="run a single phase")
+    s.add_argument("--until", help="stop after this phase (P0, P1, P1b, P2, P3, P4, P5, P6, P7, P8, P9, P11)"); s.add_argument("--only", help="run a single phase")
     s.add_argument("--detach", action="store_true", help="run in the background"); s.add_argument("--foreground", action="store_true", help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_run)
 
@@ -433,8 +493,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("qid", nargs="?"); s.add_argument("--option"); s.add_argument("--comment"); s.add_argument("--by", default="cli-user"); s.add_argument("--file")
     s.set_defaults(fn=cmd_answer)
     s = sub.add_parser("retry", help="reset a phase or unit so it runs again")
-    s.add_argument("phase"); s.add_argument("--unit"); s.add_argument("--fresh", action="store_true", help="also discard critique history for the unit")
+    s.add_argument("phase"); s.add_argument("--unit"); s.add_argument("--fresh", action="store_true", help=argparse.SUPPRESS)  # kept for compatibility; retry always starts over
     s.set_defaults(fn=cmd_retry)
+    s = sub.add_parser("reopen", help="resume finished units (default: the escalated ones) keeping their work and findings")
+    s.add_argument("phase"); s.add_argument("--unit")
+    s.set_defaults(fn=cmd_reopen)
+    s = sub.add_parser("env", help="local test environment: database, legacy app, target app")
+    s.add_argument("action", choices=["status", "up", "down"]); s.add_argument("--target", action="store_true", help="with up: also build and start the target")
+    s.set_defaults(fn=cmd_env)
     return p
 
 

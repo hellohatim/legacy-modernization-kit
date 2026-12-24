@@ -1,8 +1,10 @@
 # 16 · Local mode: run the kit on your machine
 
 Local mode is the first runnable slice of the kit: a Python CLI (`lmk`) that drives headless agent CLIs
-(GitHub Copilot CLI, OpenAI Codex CLI, Claude Code) through the **intake → discovery → question-pack** phases,
-with a critique loop on each. No servers, no database: state is files + a git repository on your disk.
+(GitHub Copilot CLI, OpenAI Codex CLI, Claude Code) through **intake → discovery → question pack**, and - when a
+`modernization:` section is configured - on through **readiness → characterization → design → plan → build → parity →
+release readiness → retrospective** for a slice of the app (§7). No servers: state is files + a git repository on your disk;
+the only container is a throwaway PostgreSQL holding synthetic test data.
 It implements the "local" column of [docs/14](14-hosting-and-deployment.md) and the CLI adapters of
 [docs/15](15-agent-runtimes-and-progress.md).
 
@@ -12,9 +14,11 @@ It implements the "local" column of [docs/14](14-hosting-and-deployment.md) and 
 | **P1 Discovery** | Deterministic harvest (entry points, guards, entities, import graph) → feature inventory *(critique)* → one as-is spec per feature *(critique)* → entity files, app model, `reports/as-is-spec.md` | cartographer, spec-synthesizer, critic |
 | **P4 Question pack** | Candidates (ambiguities, low-confidence rules, escalated findings) → question broker *(critique)* → deterministic triage → SME pack with defaults | question-broker, critic |
 
-Not in this slice yet (see the [roadmap](11-roadmap.md)): P1b readiness, P2 characterization, P3 design, P5+ build/parity, UI crawl,
-runtime/trace inputs, ticket/doc mining. The harvest targets **TypeScript + Next.js (App Router) + Prisma** today; other stacks need
-their own harvester (the LLM stages are stack-agnostic).
+| **P1b–P11** | Modernization of a configured slice to a configured target stack - see §7 | fixture-author, characterization-author, solution-architect, foundation/feature-builder, critic |
+
+Not in local mode yet (see the [roadmap](11-roadmap.md)): UI crawl, runtime/trace inputs, ticket/doc mining, UI (page) parity, mutating
+scenarios, shadow traffic and real deployments (P9 produces a readiness report only), P10 incident loop. The harvest targets
+**TypeScript + Next.js (App Router) + Prisma** today; other stacks need their own harvester (the LLM stages are stack-agnostic).
 
 ## 1. Quick start
 
@@ -87,9 +91,11 @@ The workspace is a git repository; each finished unit is a commit, so `git log` 
 | `lmk watch [--all] [-v]` | Live ledger stream (`-v` includes every tool call). `Ctrl+C` leaves a background run untouched. |
 | `lmk logs [RUN-0007]` | Transcript tail, command line and stderr of an agent run (full prompt: `.lmk/runs/RUN-0007/prompt.md`). |
 | `lmk stop [--now]` | Graceful stop after in-flight agents finish, or kill the tree and reset running units to pending. |
-| `lmk retry P1 [--unit FEAT-x] [--fresh]` | Redo a phase/unit (`--fresh` also discards its critique history). |
+| `lmk retry P1 [--unit FEAT-x]` | Start a phase/unit over (its critique history is discarded; git keeps the old one). |
+| `lmk reopen P7 [--unit people]` | Resume finished units (default: the escalated ones) keeping their work and findings - e.g. after a kit upgrade. |
 | `lmk questions` / `lmk answer …` | List questions; record answers (re-derives affected features). |
 | `lmk doctor [--smoke]` | Preflight. |
+| `lmk env status\|up [--target]\|down` | Local test environment (database container, legacy and target servers) - §7. |
 
 Runtimes (`agent_runtime.provider` / `critic_provider` in `kit.config.yaml`): `copilot`, `codex`, `claude`, `manual`.
 Copilot and Codex adapters were verified against the installed CLIs (Copilot CLI 1.0.x, Codex CLI 0.179); the Claude Code adapter follows
@@ -106,3 +112,38 @@ Budgets: `agent_runtime.max_agent_runs` (default 400), `timeout_s` per run, `ret
 - The critic is an LLM: it raises the quality bar but is not proof. Review escalated findings and low-confidence rules, and spot-check
   the evidence of rules you care about (`path:lines` in every table row).
 - Detached runs survive closing the terminal but not a reboot; `lmk run` resumes from the last finished unit.
+
+## 7. Modernizing a slice (P1b–P11)
+
+Add `modernization:` and `environment:` to `kit.config.yaml` (see `kit.config.example.yaml`): which entry points are in scope (route
+prefixes, grouped into units), the target stack and its build/run contract, and how to build and run the legacy app locally.
+
+| Phase | What happens | Checked mechanically | Judged by the critic |
+|---|---|---|---|
+| **P1b Readiness** | Throwaway PostgreSQL container (tmpfs, own port); legacy app built from the **pinned commit** into `env/legacy/` (secret files left out; executed locally only, never sent to a model); the *fixture author* writes a synthetic dataset and test tokens | SQL loads on the migrated schema; every token gets its expected status from the running legacy app | - |
+| **P2 Characterization** | Per endpoint group the *characterization author* writes golden scenarios (`parity/scenarios/`); the kit replays them 3× against legacy and stores the oracle (`parity/oracle/`) | C1 endpoint coverage (success + failure per endpoint), C2 no business field masked, C7 expected status / no server errors / deterministic | C3 business outcomes, C4 negative paths, C5 normalizers |
+| **P3 Design** | *Solution architect* writes `design/architecture.md`, `design/mapping.yaml`, ADRs | A1 every endpoint/entity/concern mapped, A7 ADR sections | A2 security, A3 consistency, A5 shared-schema strategy |
+| **P5 Plan** | Work units: pilot group (foundation) first, then one unit per group | every in-scope endpoint in exactly one unit | - |
+| **P6 Foundation + pilot** | *Foundation builder* creates the target project (it may run only the configured `agent_commands`, e.g. `cargo`) | F5: builds, starts, every pilot scenario identical to legacy | F1 cross-cutting completeness |
+| **P7 Build** | *Feature builder* per remaining group; each unit also re-runs earlier groups (regression) | B1 build, B2 parity files untouched, B7 every scenario identical | B3 matches spec/RBAC/data, B4 follows design |
+| **P8 Parity** | Legacy and target replayed at the same moment; oracle-mutation check proves the comparator catches money/status/permission changes | - | - |
+| **P9 Release readiness** | Go/no-go report: build, tests, parity, open findings, SME questions still on defaults; an open blocker against the target code means NO-GO | - | - |
+| **P11 Retrospective** | Kit metrics from the ledger: runs/rejections per phase, findings per criterion, improvement candidates | - | - |
+
+Build loops use the same critique engine: compiler errors and scenario differences are deterministic findings fed to the builder
+(`critique.overrides.P7-build.max_rounds`, default 3; 6 recommended); the critic only reviews code once it builds and matches legacy.
+When a P7 unit ends with an open B3 finding (the reviewer saw a difference from legacy that no scenario exercises), the
+*characterization author* appends scenarios reproducing it, the kit records them against legacy (dropping any legacy does not answer
+deterministically as expected), seals them, and the build loop runs again - so the gap becomes a non-disputable parity failure.
+This happens once per unit automatically; `lmk reopen` allows one more round.
+Builders get a shell restricted to `agent_commands`: Copilot refuses other commands that change anything, but auto-approves ones it
+classifies as read-only, so the kit also denies network and publishing tools (`curl`, `Invoke-WebRequest`, `ssh`, `git push`, `gh`, `cargo publish`, ...).
+Scenarios are read-only GET requests against one shared dataset (mutating scenarios need per-scenario database resets - not yet supported).
+Outputs that depend on today's date are handled by re-recording the legacy oracle whenever it was recorded on another day.
+
+`lmk env up [--target]` starts the database, legacy and (optionally) target servers so you can try them by hand with the tokens in
+`parity/fixtures/tokens.yaml`; `lmk env down` removes everything. Reports: `reports/readiness.md`, `reports/parity.md`,
+`reports/release-readiness.md`, `reports/kit-retrospective.md`.
+
+Toolchains on Windows: the GNU Rust toolchain needs `dlltool` from MinGW-w64 (e.g. `winget install BrechtSanders.WinLibs.POSIX.UCRT`); the kit
+adds `~/.cargo/bin` and the WinLibs `bin` directory to `PATH` for its own processes and agents.

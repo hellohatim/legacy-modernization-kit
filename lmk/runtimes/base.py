@@ -30,6 +30,9 @@ class RunRequest:
     timeout_s: int = 1800
     model: str | None = None
     round: int = 1
+    effort: str | None = None  # reasoning effort where the runtime supports it (codex: low|medium|high)
+    stall_s: int = 0           # kill the run if the CLI emits nothing for this long (0 = disabled)
+    allow_commands: list[str] = field(default_factory=list)   # shell commands the agent may run (e.g. ["cargo"])
 
 
 @dataclass
@@ -139,11 +142,12 @@ class CliAdapter(Adapter):
             transcript.close(); stderr_log.close()
             return RunResult(status="error", error=f"failed to start {self.binary}: {exc}")
 
-        state: dict[str, Any] = {"final": None, "last_text": "", "errors": []}
+        state: dict[str, Any] = {"final": None, "last_text": "", "errors": [], "last_event": time.monotonic()}
 
         def pump_stdout() -> None:
             assert proc.stdout is not None
             for line in proc.stdout:
+                state["last_event"] = time.monotonic()
                 transcript.write(line if line.endswith("\n") else line + "\n")
                 line = line.strip()
                 if not line.startswith("{"):
@@ -173,12 +177,22 @@ class CliAdapter(Adapter):
         t_out.start(); t_err.start()
 
         timed_out = False
+        stalled = False
+        deadline = started + req.timeout_s
+        while proc.poll() is None:
+            now = time.monotonic()
+            if now >= deadline:
+                timed_out = True
+            elif req.stall_s and now - state["last_event"] >= req.stall_s:
+                timed_out = stalled = True
+            if timed_out:
+                kill_tree(proc)
+                break
+            time.sleep(1.0)
         try:
-            proc.wait(timeout=req.timeout_s)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            kill_tree(proc)
             proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:  # pragma: no cover
+            pass
         t_out.join(timeout=30); t_err.join(timeout=30)
         transcript.close(); stderr_log.close()
 
@@ -187,8 +201,9 @@ class CliAdapter(Adapter):
         usage = fin.get("usage") or {}
         usage = {**usage, "duration_ms": duration_ms}
         if timed_out:
+            msg = f"no output for {req.stall_s}s (stalled)" if stalled else f"timed out after {req.timeout_s}s"
             return RunResult(status="timeout", exit_code=proc.returncode, usage=usage, duration_ms=duration_ms,
-                             error=f"timed out after {req.timeout_s}s", raw_status="timeout")
+                             error=msg, raw_status="stalled" if stalled else "timeout")
         err = fin.get("error")
         if proc.returncode != 0 or err:
             tail = "; ".join(state["errors"][-3:])

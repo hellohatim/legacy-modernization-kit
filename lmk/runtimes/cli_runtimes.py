@@ -20,6 +20,10 @@ def _usage_int(d: dict, *keys: str) -> int:
     return 0
 
 
+COPILOT_DENIED_COMMANDS = ("curl", "wget", "Invoke-WebRequest", "Invoke-RestMethod", "iwr", "irm", "ssh", "scp", "git push",
+                           "gh", "npm publish", "cargo publish", "cargo login", "cargo owner", "cargo yank")
+
+
 class CopilotAdapter(CliAdapter):
     name = "copilot"
     binary = "copilot"
@@ -27,8 +31,14 @@ class CopilotAdapter(CliAdapter):
                     "private_model_endpoint": "byok", "can_reach_internal_network": True, "native_background": False}
 
     def build_command(self, exe: str, req: RunRequest, instruction: str) -> list[str]:
-        cmd = [exe, "-p", instruction, "--output-format", "json", "--no-ask-user",
-               "--allow-tool=write", "--deny-tool=shell", "--no-color"]
+        cmd = [exe, "-p", instruction, "--output-format", "json", "--no-ask-user", "--allow-tool=write", "--no-color"]
+        if req.allow_commands:
+            # Unlisted commands that change anything are refused (nobody can approve them under --no-ask-user), but Copilot
+            # auto-approves commands it classifies as read-only - so network and publishing tools are denied explicitly.
+            cmd += [f"--allow-tool=shell({c}:*)" for c in req.allow_commands]
+            cmd += [f"--deny-tool=shell({c})" for c in COPILOT_DENIED_COMMANDS]
+        else:
+            cmd.append("--deny-tool=shell")
         if req.model:
             cmd += ["--model", req.model]
         return cmd
@@ -75,6 +85,8 @@ class CodexAdapter(CliAdapter):
                "-o", str(last)]
         if req.model:
             cmd += ["-m", req.model]
+        if req.effort:
+            cmd += ["-c", f'model_reasoning_effort="{req.effort}"']
         cmd.append(instruction)
         return cmd
 
@@ -115,7 +127,8 @@ class ClaudeAdapter(CliAdapter):
 
     def build_command(self, exe: str, req: RunRequest, instruction: str) -> list[str]:
         cmd = [exe, "-p", instruction, "--output-format", "stream-json", "--verbose",
-               "--permission-mode", "dontAsk", "--allowedTools", "Read,Glob,Grep,Write,Edit",
+               "--permission-mode", "dontAsk",
+               "--allowedTools", ",".join(["Read", "Glob", "Grep", "Write", "Edit", *[f"Bash({c}:*)" for c in req.allow_commands]]),
                "--no-session-persistence"]
         if req.model:
             cmd += ["--model", req.model]

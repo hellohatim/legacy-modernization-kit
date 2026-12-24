@@ -20,8 +20,9 @@ GROUND_RULES = """\
    of the file as it is on disk. A range may span at most 80 lines and must contain the lines that prove your claim. Look up
    real line numbers (read the file with line numbers, or search with line numbers) - never estimate them. Every id you write
    is mechanically checked against the snapshot; ids that do not resolve are rejected.
-7. YAML outputs must be valid UTF-8 YAML, with no markdown code fences and no text outside the document. Quote strings that
-   contain `:` or start with special characters.
+7. YAML outputs must be valid UTF-8 YAML, with no markdown code fences and no text outside the document. Wrap every free-text value
+   (statement, rationale, consequence, description, ...) in double quotes, because an unquoted `word: word` inside prose breaks the
+   parser. Reread the file after writing it and fix anything that would not parse.
 8. When finished, reply with the single word DONE.
 """
 
@@ -36,9 +37,14 @@ def _role_reference(role: str) -> str:
             "available; you only read and write workspace files as instructed by the task below._\n\n" + body + "\n")
 
 
-def compose(ws: Workspace, role: str, task: str, outputs: list[str], feedback: list[str] | None = None) -> str:
+def compose(ws: Workspace, role: str, task: str, outputs: list[str], feedback: list[str] | None = None,
+            allow_commands: list[str] | None = None) -> str:
     outs = "\n".join(f"- `{o}`" + (" (directory - you may create files inside)" if o.endswith("/") else "") for o in outputs)
-    parts = [f"# LMK task - {role}\n", _role_reference(role), GROUND_RULES, "## Task\n\n" + task.strip() + "\n",
+    rules = GROUND_RULES
+    if allow_commands:
+        rules += (f"\n**Exception to rule 3 for this task:** you may run these commands (and only these): "
+                  f"{', '.join(f'`{c}`' for c in allow_commands)}. Run them from the directory named in the task. Other shell commands are refused.\n")
+    parts = [f"# LMK task - {role}\n", _role_reference(role), rules, "## Task\n\n" + task.strip() + "\n",
              "## Outputs\n\nWrite exactly these paths (relative to the workspace root):\n\n" + outs + "\n"]
     if feedback:
         parts.append("## Your previous attempt was rejected - fix these problems\n\n" + "\n".join(f"- {f}" for f in feedback) + "\n")
@@ -287,4 +293,210 @@ questions:
 auto_resolved:
   - {{candidate: AMB-x-2, resolution: what the code shows, evidence: ["EVD-..."]}}
 ```
+"""
+
+
+# --------------------------------------------------------------------------------------------- P1b: fixtures
+def fixture_task(repo: str, migrations: list[str], endpoints: str, features: list[str], today: str, sql_out: str, tokens_out: str,
+                 identity_path: str, env_notes: str) -> str:
+    return f"""\
+Create the **synthetic test dataset** that the legacy application and the rebuilt application will both run against during
+characterization and parity testing. No real data exists here: you invent realistic but fake records.
+
+### Inputs
+- The database schema: the migration files, applied in this order:
+{chr(10).join(f"  - `{m}`" for m in migrations)}
+- The endpoints under test (they must all have data to return):
+{endpoints}
+- Feature specs that describe the rules the data must exercise: {", ".join(f"`{f}`" for f in features) or "none"}.
+- The source snapshot `evidence/raw/source/{repo}/` - read how authentication tokens are parsed, hashed and resolved to an
+  identity, and how access is decided (owners/allow-list, users, roles, buildings, tenants).
+- Environment of the legacy app during tests: {env_notes}
+- Today's date is {today}. Both applications are exercised on the same day, so dates relative to today are stable.
+
+### `{sql_out}` - plain PostgreSQL that INSERTs the dataset into the migrated (empty) schema
+- Use the exact table and column names from the migrations (quoted identifiers, e.g. "Invoice"."periodYear").
+- Use **fixed, readable ids** (e.g. `bld_north`, `room_n101`, `ten_asha`) and **fixed timestamps** (`'2026-03-01T09:00:00Z'`) so
+  responses are identical on every run. Never call now(), random() or gen_random_uuid().
+- Insert parents before children. No DROP/TRUNCATE/ALTER, no transactions control statements, no psql meta-commands.
+- Coverage the tests need: at least two buildings (to prove an admin cannot see another building's data); rooms that are occupied,
+  vacant and inactive; tenants with current, ended and future leases; invoices in every status the code derives (paid, partly paid,
+  unpaid, overdue relative to today, void) across at least two billing months including the current month, with line items and
+  payments; settings/configuration rows the code reads; pending registrations if the code counts them; users for every role
+  (building admins of different buildings, an owner/super admin if the model has one, tenant users linked to tenants, a disabled user).
+- API tokens: store **only hashes**. Where a token hash is needed write the placeholder `{{{{token_hash:<name>}}}}` - the kit replaces
+  it with the SHA-256 hex of that token's plaintext from `{tokens_out}`. Create tokens that exercise every outcome of the token
+  check: valid tokens for each kind of identity, revoked, expired, missing scope, owner disabled / no longer has access, a token bound
+  to a building its owner does not manage, and so on - whatever the code distinguishes.
+
+### `{tokens_out}`
+```
+tokens:
+  admin_north:                       # name used by scenarios and by {{{{token_hash:admin_north}}}}
+    token: "<plaintext in the exact format the code accepts>"
+    describes: "building admin of North, read scope"
+    expect_me: 200                   # HTTP status of GET {identity_path} with this token (the kit checks this against the real app)
+  revoked_token: {{token: "...", describes: "...", expect_me: 401}}
+```
+Plaintext tokens are fake and local-only, so writing them here is fine. Make every token unique and long enough to pass format checks.
+"""
+
+
+# --------------------------------------------------------------------------------------------- P2: characterization
+def scenario_amendment_task(group: str, endpoints: str, scenario_file: str, findings: list[dict], today: str) -> str:
+    gaps = "\n".join(f"- {f['id']} [{f['severity']}] {f['statement']}" for f in findings)
+    return f"""\
+An independent review of the rebuilt application found behaviour where it may differ from legacy, but the golden scenarios of
+endpoint group `{group}` never exercise it, so the parity replay cannot see the difference. **Add scenarios to `{scenario_file}`
+that pin down what legacy does in each situation below.** The kit records them against the running legacy application and
+seals them; the builder then has to match them.
+
+### Review findings to turn into scenarios
+{gaps}
+
+### Endpoints in this group
+{endpoints}
+
+### Rules
+- Append new scenarios only. Do not change or remove existing scenarios; new ids must not collide (`SCN-{group}-<slug>`).
+- Read the legacy code path (validation schemas, parsing) to decide the request and the `expect.status` legacy returns.
+- One request per scenario, GET only; use token names from `parity/fixtures/tokens.yaml` and records from
+  `parity/fixtures/data.sql`. Today is {today}.
+- Same fields and conventions as the existing scenarios in the file (`title`, `rules`, `request`, `expect`, `compare: exact`, `ignore: []`).
+- If a finding describes something one GET request cannot show, skip it.
+"""
+
+
+def characterization_task(group: str, endpoints: str, features: list[str], scenario_out: str, today: str) -> str:
+    return f"""\
+Write the **golden scenarios** for endpoint group `{group}`. The kit replays each scenario against the running legacy application,
+records the response as the oracle, and later requires the rebuilt application to return the same response. Your scenarios are the
+definition of "behaves the same", so they must pin down every business outcome of these endpoints.
+
+### Endpoints in this group
+{endpoints}
+
+### Inputs
+- The endpoints' code in the snapshot (route files and the functions they call: validation schemas, scoping, calculations).
+- Feature specs with the business rules: {", ".join(f"`{f}`" for f in features) or "none"} (cite rule ids you verify).
+- The synthetic dataset `parity/fixtures/data.sql` and the token catalogue `parity/fixtures/tokens.yaml` - scenarios may only use
+  records and token names that exist there. Today is {today}.
+
+### What to cover (each endpoint)
+- Happy paths for every role that may call it (and how results differ per role/building/tenant).
+- Every query parameter and filter, including combinations that change results, pagination (limit/cursor) and boundary values.
+- Every validation failure (400) with the exact message, every authentication failure (missing, malformed, unknown, revoked, expired
+  token, missing scope, owner without access), authorization failures (403), and scoping (another building's or tenant's record must
+  be invisible - 404 or empty, whatever the code does).
+- Do **not** test rate limiting and do not send more than one request per scenario.
+
+### Rules
+- `id` is `SCN-{group}-<n>` or `SCN-{group}-<slug>`; `request.method` is GET; `request.path` includes the query string.
+- `request.auth` is a token name from tokens.yaml, `none`, or `{{header: "<raw Authorization value>"}}` for malformed headers.
+- `expect.status` is the status you expect legacy to return (the kit checks it - a mismatch means you misread the code).
+- `compare`: `exact` (default; whole status, kept headers and JSON body) | `shape` (only for large static documents such as
+  generated API descriptions) | `status` (status + error code only; avoid).
+- `ignore`: paths to mask before comparing, only for values that legitimately differ between runs or implementations (for example
+  `body.data[*].lastUsedAt`). Never mask money, status, role, scope, counts or error codes. The dataset is fixed, so usually nothing
+  needs masking.
+- `rules`: BR-* ids from any feature spec in `model/features/` that this scenario verifies (ids must exist).
+  `title` says the business expectation in one sentence.
+
+### Output format (`{scenario_out}`) - illustration only, no fences in the file
+```
+group: {group}
+scenarios:
+  - id: SCN-{group}-1
+    title: "A building admin sees only their own building's open invoices"
+    rules: [BR-example-3]
+    request: {{method: GET, path: "/api/v1/things?status=open", auth: admin_north}}
+    expect: {{status: 200}}
+    compare: exact
+    ignore: []
+```
+"""
+
+
+# --------------------------------------------------------------------------------------------- P3: design
+def design_task(stack: str, target_name: str, endpoints: str, entities: list[str], features: list[str], arch_out: str, mapping_out: str,
+                adr_dir: str, env_contract: str) -> str:
+    return f"""\
+Design the **target implementation** `{target_name}` that replaces the in-scope part of the legacy application.
+Target stack: **{stack}**. This is a behaviour-preserving rebuild: external behaviour (paths, status codes, headers, JSON bodies,
+error messages, authorization and scoping) must stay identical, verified mechanically by golden scenarios in `parity/scenarios/`.
+
+### Inputs
+- In-scope endpoints:
+{endpoints}
+- Entities they touch: {", ".join(entities)} (see `model/entities/` and the migrations under the snapshot).
+- Feature specs: {", ".join(f"`{f}`" for f in features)}; answered/defaulted SME decisions in `questions/questions.yaml`.
+- Golden scenarios `parity/scenarios/*.yaml` and recorded legacy responses `parity/oracle/*.json`.
+- The legacy code in the snapshot (authentication, token handling, response shaping, money/date formatting).
+- Runtime contract the kit uses to build and run the target: {env_contract}
+
+### Outputs
+1. `{arch_out}` - architecture: crate/module layout, request pipeline (auth → scope → handler → JSON), data access strategy
+   (the database schema is owned by the legacy app: read it as-is, no migrations, no schema changes), money/date/decimal handling,
+   error envelope, configuration, logging, how each cross-cutting concern of the legacy code is reproduced, and known risks.
+   Golden scenarios are single requests, so behaviour that needs request sequences (rate limiting, caching, counters) is not
+   verified by them - the design must state explicitly how each such behaviour is reproduced.
+2. `{mapping_out}`:
+```
+target: {{name: {target_name}, stack: "{stack}"}}
+modules:
+  - {{id: MOD-auth, path: src/auth.rs, responsibility: "..."}}
+cross_cutting:
+  - {{concern: authentication, module: MOD-auth, legacy_evidence: ["EVD-..."]}}
+endpoints:
+  - {{entry_point: "<EP id exactly as listed>", method: GET, route: /api/..., module: MOD-..., handler: "module::fn"}}
+entities:
+  - {{entity: ENT-Foo, table: "Foo", module: MOD-..., access: read}}
+```
+   Every in-scope endpoint and every listed entity must appear. Cross-cutting must cover authentication, authorization/scoping,
+   error handling, configuration and serialization.
+3. `{adr_dir}ADR-<nnn>-<slug>.md` - one ADR per significant decision (web framework, data access, auth/token verification,
+   money/decimal representation, error/serialization compatibility, configuration). Each ADR has the headings `## Context`,
+   `## Decision`, `## Default` (what is assumed if nobody objects), `## Open questions` (or "None"), and `## Evidence` (EVD ids or
+   workspace paths).
+"""
+
+
+# --------------------------------------------------------------------------------------------- P6/P7: builders
+def builder_task(target_dir: str, group: str, endpoints: str, scenario_file: str, oracle_file: str, features: list[str],
+                 foundation: bool, build_cmd: str, env_contract: str) -> str:
+    first = """\
+This is the **foundation** unit: create the project from scratch - manifest, entry point, configuration, database pool, the error
+envelope, JSON/money/date helpers, the full authentication and authorization pipeline (every token outcome), and routing - and
+implement the pilot endpoint group below on top of it. Later units add the remaining endpoint groups using your structure, so keep
+it modular (one module per resource) and follow `design/architecture.md` and `design/mapping.yaml`.
+""" if foundation else f"""\
+The project already exists (foundation and earlier groups). Add endpoint group `{group}` following the existing structure,
+`design/architecture.md` and `design/mapping.yaml`. Do not rewrite unrelated modules; shared helpers may be extended carefully.
+"""
+    return f"""\
+Implement part of the target application in `{target_dir}`.
+
+{first}
+### Endpoint group `{group}`
+{endpoints}
+
+### Definition of done (checked mechanically by the kit after you finish)
+1. `{build_cmd}` succeeds in `{target_dir}`.
+2. Every scenario in `{scenario_file}` replayed against your server returns exactly what legacy returned, as recorded in
+   `{oracle_file}` (status, kept headers `content-type`/`cache-control`/`www-authenticate`/`retry-after`, and the JSON body including
+   key names, key order is irrelevant, number vs string types, money formatting, null vs missing, list order and error messages).
+   Read the oracle file: it is the exact target. Also re-read the legacy code in the snapshot for behaviour the scenarios imply.
+3. Runtime contract: {env_contract}
+
+### Inputs
+- `design/architecture.md`, `design/mapping.yaml`, `design/adr/`.
+- Feature specs: {", ".join(f"`{f}`" for f in features) or "none"}.
+- The legacy code in the snapshot `evidence/raw/source/`.
+
+### Rules
+- Only write inside `{target_dir}`. Never modify `parity/` (scenarios, oracle, fixtures) - the kit rejects that.
+- You may run `cargo build`, `cargo check` and `cargo test` in `{target_dir}` to verify your work. Fix every compiler error before
+  you finish. Do not start the server yourself and do not try to reach the network except through cargo.
+- Prefer plain SQL via the stack's query API with bound parameters (no string-built SQL). Quote Prisma's case-sensitive identifiers.
+- Add a short comment `// spec: BR-...` above code that implements a specific business rule.
 """

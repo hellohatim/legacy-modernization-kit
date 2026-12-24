@@ -18,6 +18,7 @@ DEFAULTS: dict[str, Any] = {
         "models": {},                      # optional per-provider model names; omitted = CLI default
         "max_parallel_agents": 3,
         "timeout_s": 1800,
+        "stall_timeout_s": 600,            # kill + retry a run that emits no events for this long
         "retries": 1,
         "max_agent_runs": 400,
     },

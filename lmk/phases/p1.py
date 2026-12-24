@@ -26,6 +26,12 @@ def unit_status(eng: Engine, unit: str) -> str:
     return eng.state.unit(P1, unit).get("status", "pending")
 
 
+def can_resume(eng: Engine, phase: str, unit: str, out_rel: str, validate_fn) -> bool:
+    """A unit that was interrupted (killed, crashed, rebooted) keeps its valid artifact and continues at the critique loop."""
+    st = eng.state.unit(phase, unit).get("status")
+    return st in ("running", "interrupted") and (eng.ws.root / out_rel).is_file() and not validate_fn()
+
+
 # ============================================================================================ digest and packs
 def _locator(ep: dict) -> str:
     return ep.get("route") and f"{ep.get('method', '')} {ep['route']}".strip() or ep.get("function") or ep.get("tool") or ep["file"]
@@ -177,15 +183,19 @@ def step_inventory(eng: Engine, repos: list[str]) -> None:
     if unit_status(eng, "inventory") == "done":
         return
     unit = "inventory"
-    eng.unit_started(P1, unit)
     validate_fn = lambda: validate_inventory(eng, repos)  # noqa: E731
-    res = eng.run_agent(AgentSpec(
-        role="feature-cartographer", kind="producer", phase=P1, unit=unit, outputs=[INVENTORY], validate=validate_fn,
-        prompt=cartographer_task(repos, DIGEST, int(eng.cfg.get("discovery.max_entry_points_per_feature", 15)),
-                                 float(eng.cfg.get("discovery.entry_point_coverage", 0.95)))))
-    if not res.ok:
-        eng.state.set_unit(P1, unit, "failed", error="; ".join(res.errors)[:300])
-        raise PhaseFailed(f"feature inventory could not be produced: {'; '.join(res.errors)[:200]}")
+    resume = can_resume(eng, P1, unit, INVENTORY, validate_fn)
+    eng.unit_started(P1, unit)
+    if resume:
+        eng.ledger.emit("decision", phase=P1, unit=unit, summary="resuming: valid inventory artifact kept, continuing at critique")
+    else:
+        res = eng.run_agent(AgentSpec(
+            role="feature-cartographer", kind="producer", phase=P1, unit=unit, outputs=[INVENTORY], validate=validate_fn,
+            prompt=cartographer_task(repos, DIGEST, int(eng.cfg.get("discovery.max_entry_points_per_feature", 15)),
+                                     float(eng.cfg.get("discovery.entry_point_coverage", 0.95)))))
+        if not res.ok:
+            eng.state.set_unit(P1, unit, "failed", error="; ".join(res.errors)[:300])
+            raise PhaseFailed(f"feature inventory could not be produced: {'; '.join(res.errors)[:200]}")
     loop = CritiqueLoop(eng, P1, "P1-discovery", unit, [INVENTORY], "feature-cartographer", ["D4", "D9", "D11"],
                         det_check=lambda: inventory_findings(eng, repos), validate_artifact=validate_fn,
                         extra_context=f"\nContext: the full entry-point digest is `{DIGEST}`; the inventory must cover every entry point in it.\n")
@@ -293,6 +303,8 @@ def feature_findings(eng: Engine, feat: dict, repos: list[str]) -> list[dict]:
 
 def process_feature(eng: Engine, feat: dict, repos: list[str]) -> None:
     fid = feat["id"]
+    validate_fn = lambda: validate_feature(eng, feat, repos)  # noqa: E731
+    resume = can_resume(eng, P1, fid, feature_rel(fid), validate_fn)
     eng.unit_started(P1, fid)
     answered = [q for q in answered_questions(eng.ws) if fid in (q.get("blast_radius") or {}).get("features", [])]
     ans_text = ""
@@ -302,12 +314,14 @@ def process_feature(eng: Engine, feat: dict, repos: list[str]) -> None:
                                 + (f" ({q['answer'].get('comment')})" if q["answer"].get("comment") else "") for q in answered) + "\n")
     pack = write_pack(eng, feat, repos)
     out = feature_rel(fid)
-    validate_fn = lambda: validate_feature(eng, feat, repos)  # noqa: E731
-    res = eng.run_agent(AgentSpec(role="spec-synthesizer", kind="producer", phase=P1, unit=fid, outputs=[out], validate=validate_fn,
-                                  prompt=synthesizer_task(fid, pack, repos, ans_text)))
-    if not res.ok:
-        eng.state.set_unit(P1, fid, "failed", error="; ".join(res.errors)[:300])
-        return
+    if resume:
+        eng.ledger.emit("decision", phase=P1, unit=fid, summary="resuming: valid spec kept, continuing at critique")
+    else:
+        res = eng.run_agent(AgentSpec(role="spec-synthesizer", kind="producer", phase=P1, unit=fid, outputs=[out], validate=validate_fn,
+                                      prompt=synthesizer_task(fid, pack, repos, ans_text)))
+        if not res.ok:
+            eng.state.set_unit(P1, fid, "failed", error="; ".join(res.errors)[:300])
+            return
     normalize_feature(eng, fid)
     loop = CritiqueLoop(eng, P1, "P1-discovery", fid, [out], "spec-synthesizer", ["D1", "D2", "D3", "D6", "D9", "D10"],
                         det_check=lambda: feature_findings(eng, feat, repos), validate_artifact=validate_fn,

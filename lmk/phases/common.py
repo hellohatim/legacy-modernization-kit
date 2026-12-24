@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -11,8 +12,53 @@ from ..util import read_json, read_yaml
 from ..workspace import Workspace
 
 P0, P1, P4 = "P0-intake", "P1-discovery", "P4-question-pack"
+P1B, P2, P3, P5 = "P1b-readiness", "P2-characterization", "P3-design", "P5-plan"
+P6, P7, P8, P9, P11 = "P6-foundation", "P7-build", "P8-parity", "P9-release", "P11-retrospective"
 INVENTORY = "model/feature-inventory.yaml"
 SME_WEIGHT_DEFAULT = 0.9
+
+
+def slice_endpoints(eng: Engine) -> list[dict]:
+    """In-scope entry points of the modernization slice (`modernization.slice.include_routes` prefixes)."""
+    prefixes = eng.cfg.get("modernization.slice.include_routes", []) or []
+    kinds = set(eng.cfg.get("modernization.slice.kinds", ["http_endpoint"]) or [])
+    eps = [e for e in load_eps(eng.ws, repo_ids(eng)) if e["kind"] in kinds and e.get("route")]
+    return [e for e in eps if not prefixes or any(e["route"].startswith(p) for p in prefixes)]
+
+
+def slice_groups(eng: Engine) -> dict[str, list[dict]]:
+    """Endpoint groups = units of P2/P7/P8. Configured as {group: [route prefixes]}; otherwise by the first path segment."""
+    eps = slice_endpoints(eng)
+    cfg = eng.cfg.get("modernization.slice.groups", {}) or {}
+    groups: dict[str, list[dict]] = {}
+    if cfg:
+        for e in eps:
+            for g, prefixes in cfg.items():
+                if any(e["route"] == p or e["route"].startswith(p.rstrip("/") + "/") for p in prefixes):
+                    groups.setdefault(g, []).append(e)
+                    break
+            else:
+                groups.setdefault("other", []).append(e)
+        return groups
+    base = [p.rstrip("/") for p in eng.cfg.get("modernization.slice.include_routes", []) or []]
+    for e in eps:
+        rest = e["route"]
+        for b in base:
+            if rest.startswith(b):
+                rest = rest[len(b):]
+        seg = rest.strip("/").split("/")[0] or "root"
+        groups.setdefault(re.sub(r"[^a-z0-9]+", "-", seg.lower()).strip("-") or "root", []).append(e)
+    return groups
+
+
+def features_for(eng: Engine, ep_ids: set[str]) -> list[dict]:
+    out = []
+    for f in load_inventory(eng.ws).get("features", []):
+        if ep_ids & set(f.get("entry_points", [])):
+            spec = load_feature(eng.ws, f["id"])
+            if spec:
+                out.append(spec)
+    return out
 
 
 def repo_ids(eng: Engine) -> list[str]:

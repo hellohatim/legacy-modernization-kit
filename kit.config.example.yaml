@@ -130,6 +130,37 @@ parity:
   performance_budget_factor: 1.2
   max_fix_iterations: 5
 
+# ----- local mode (docs/16 §7): modernization slice, target build contract, local test environment -----
+modernization:
+  slice:
+    include_routes: ["/api/v1/"]       # in-scope legacy entry points (route prefixes)
+    groups: { identity: ["/api/v1/me"], billing: ["/api/v1/invoices", "/api/v1/payments"] }   # optional; default: first path segment
+    pilot_group: identity              # P6 builds the foundation with this group
+  target:
+    name: my-api-rs
+    stack: "Rust: Axum + SQLx (PostgreSQL) + tokio"
+    dir: target/my-api-rs              # inside the workspace
+    build: ["cargo", "build"]
+    test: ["cargo", "test"]
+    run: ["target/debug/my-api-rs"]    # relative to dir
+    agent_commands: ["cargo"]          # builders may run only these
+    port: 3201
+    health: /api/v1/me                 # any status < 500 counts as up
+    env: { DATABASE_URL: "{db_url}", PORT: "{port}" }
+
+environment:
+  db: { image: postgres:17, port: 55432, database: app }   # throwaway container on tmpfs, synthetic data only
+  legacy:
+    migrations_glob: "prisma/migrations/*/migration.sql"   # schema source, relative to the snapshot
+    install: ["npm", "ci"]
+    build: ["npm", "run", "build"]
+    run: ["npx", "next", "start", "-H", "127.0.0.1", "-p", "{port}"]
+    port: 3200
+    health: /api/v1/me
+    identity_path: /api/v1/me          # the fixture author's tokens are smoke-tested here
+    env: { DATABASE_URL: "{db_url}?schema=public", AUTH_SECRET: "local-dummy-secret", ALLOWED_EMAILS: "owner@example.test" }
+    prompt_env: [ALLOWED_EMAILS]
+
 provisioning:                      # P0 Provisioning Grant: capabilities, not instances (docs/12)
   legacy_admin: vault://lmk/lab/legacy-admin          # create users, roles, limits; unlock/reset
   idp_admin: vault://lmk/lab/keycloak-test-realm      # omit if legacy has its own user store

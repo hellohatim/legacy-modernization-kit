@@ -17,6 +17,10 @@ Build the kit in increments, each usable on its own and validated against the be
 | **M10 Breadth** | More tech packs (COBOL, .NET, Oracle Forms, PHP), more stacks, Kiro/BMAD adapters, cloud-agent parallelism | Benchmark coverage |
 | **M11 Hosted control plane** | Control API (OpenAPI, RBAC, audit), web console + SME portal, CLI remote mode with OIDC device-code login, Helm chart + Terraform module, worker image per runtime ([14](14-hosting-and-deployment.md), [17](17-human-interfaces.md)) | Console/CLI parity check green in CI; clean self-hosted install in an empty account; an SME, an approver and an operator complete a pack, a release approval and a parked-unit resume using only the CLI |
 
+> **Status:** a first vertical slice of M1–M3 runs today as [local mode](16-local-mode.md): git-local state machine, CLI adapters for
+> Copilot/Codex/Claude, P0 intake, P1 discovery (Next.js/Prisma harvester, feature inventory, per-feature as-is specs), P4 question pack,
+> and critique loops on each. Remaining M1–M3 items (other stacks, UI crawl, runtime/ticket sources, Excel packs) are open.
+
 ## Open decisions for the kit owner
 
 These are the choices this design leaves open; the design works with any option.

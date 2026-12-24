@@ -17,13 +17,13 @@ rubrics:
       - { id: D1, check: deterministic, severity: blocker, statement: "Every evidence link resolves and its excerpt hash matches the source." }
       - { id: D2, check: probe,         severity: blocker, statement: "Each rule's stated behaviour is what the cited code/data/trace actually does (critic re-reads the evidence, not the summary)." }
       - { id: D3, check: judgment,      severity: major,   statement: "No claim is stated more strongly than its evidence (e.g. 'always' derived from a single code path)." }
-      - { id: D4, check: deterministic, severity: major,   statement: "Every entry point belongs to exactly one feature, or is explicitly shared/retired with a reason." }
+      - { id: D4, check: deterministic, disputable: true, severity: major,   statement: "Every entry point belongs to exactly one feature, or is explicitly shared/retired with a reason." }
       - { id: D5, check: deterministic, severity: major,   statement: "Every outbound call between repos (HTTP, queue, shared table, shared library, stored procedure) resolves to a target node." }
       - { id: D6, check: judgment,      severity: major,   statement: "Contradicting evidence is surfaced as a question, not silently resolved in favour of one source." }
       - { id: D7, check: deterministic, severity: major,   statement: "Claims with confidence >= 0.9 are corroborated by at least two independent source types." }
       - { id: D8, check: probe,         severity: major,   statement: "The RBAC matrix agrees with the per-role UI crawl and with runtime principals." }
       - { id: D9, check: judgment,      severity: minor,   statement: "Feature names and descriptions use the glossary's business vocabulary, not code identifiers." }
-      - { id: D10, check: deterministic, severity: major,  statement: "Completeness: every entry point of the feature is represented by at least one rule, permission or data effect that cites its code (or the code of a server action it invokes)." }
+      - { id: D10, check: deterministic, disputable: true, severity: major,  statement: "Completeness: every entry point of the feature is represented by at least one rule, permission or data effect that cites its code (or the code of a server action it invokes)." }
       - { id: D11, check: judgment,      severity: major,  statement: "Feature boundaries are cohesive: a feature groups entry points that share data, actors and a user goal; there is no catch-all feature and no capability split across features without a reason." }
 
   P1b-readiness:
@@ -39,18 +39,19 @@ rubrics:
     unit: feature
     fixer: characterization-author
     criteria:
-      - { id: C1, check: deterministic, severity: blocker, statement: "Every rule branch and state transition of the feature is verified by at least one scenario." }
+      - { id: C1, check: deterministic, disputable: true, severity: blocker, statement: "Every rule branch and state transition of the feature is verified by at least one scenario." }
       - { id: C2, check: deterministic, severity: blocker, statement: "Oracle mutation: perturbing a recorded money, status, permission or data-write value makes the comparator fail." }
       - { id: C3, check: judgment,      severity: major,   statement: "Scenarios assert business outcomes (state, amounts, side effects, visible actions), not just 'page loaded' or HTTP 200." }
       - { id: C4, check: judgment,      severity: major,   statement: "Every validation rule has a negative-path scenario." }
       - { id: C5, check: judgment,      severity: major,   statement: "No environment-specific values (dates, generated IDs, hostnames) are asserted without a normalizer." }
       - { id: C6, check: judgment,      severity: minor,   statement: "Scenarios are written in the business-level DSL; UI selectors live only in adapters." }
+      - { id: C7, check: deterministic, severity: major,   statement: "Every scenario runs against legacy without transport or server errors, returns the status its author expected, and is deterministic across 3 consecutive runs." }
 
   P3-design:
     unit: app
     fixer: solution-architect        # diagram findings are routed to diagram-author
     criteria:
-      - { id: A1, check: deterministic, severity: blocker, statement: "Every feature, entity, integration and role is mapped to target components." }
+      - { id: A1, check: deterministic, disputable: true, severity: blocker, statement: "Every feature, entity, integration and role is mapped to target components." }
       - { id: A2, check: judgment,      severity: blocker, statement: "Security design covers authentication, authorization (incl. row-level rules), PII handling and audit equivalent to legacy." }
       - { id: A3, check: judgment,      severity: major,   statement: "ADRs are consistent with each other, the stack profile and the constitution." }
       - { id: A4, check: judgment,      severity: major,   statement: "Every NFR baseline (latency, throughput, batch window) has a design answer." }
@@ -73,7 +74,7 @@ rubrics:
     unit: app
     fixer: planner
     criteria:
-      - { id: PL1, check: deterministic, severity: blocker, statement: "Every spec element is covered by at least one task, and every task traces to a spec element." }
+      - { id: PL1, check: deterministic, disputable: true, severity: blocker, statement: "Every spec element is covered by at least one task, and every task traces to a spec element." }
       - { id: PL2, check: judgment,      severity: major,   statement: "Each task fits one agent session and has testable acceptance criteria." }
       - { id: PL3, check: judgment,      severity: major,   statement: "Shared entities, integrations and foundation work precede the features that depend on them; no feature task edits foundation modules." }
       - { id: PL4, check: judgment,      severity: major,   statement: "The pilot is representative: it exercises the most common legacy patterns found in discovery." }
@@ -86,6 +87,7 @@ rubrics:
       - { id: F2, check: deterministic, severity: blocker, statement: "Generated project skills reproduce the pilot when re-run by a fresh agent." }
       - { id: F3, check: judgment,      severity: major,   statement: "Every blueprint pattern is observed in the pilot and maps a legacy pattern to a target recipe." }
       - { id: F4, check: deterministic, severity: major,   statement: "CI/CD and IaC for the foundation run green from a clean checkout." }
+      - { id: F5, check: deterministic, severity: blocker, statement: "The foundation builds, starts, and replays every pilot scenario with no difference from the legacy oracle." }
 
   P7-feature:                        # used by the reviewer inside the P7 build loop
     unit: feature
@@ -97,6 +99,7 @@ rubrics:
       - { id: B4, check: judgment,      severity: major,   statement: "Code follows the constitution, blueprint and project skills." }
       - { id: B5, check: judgment,      severity: major,   statement: "Tests are meaningful: no assertion-free, skipped or tautological tests." }
       - { id: B6, check: deterministic, severity: major,   statement: "Traceability links from code to spec elements are complete." }
+      - { id: B7, check: deterministic, severity: blocker, statement: "Every golden scenario of the unit replays against the target with no difference from the legacy oracle." }
 
   P8-parity:
     unit: wave

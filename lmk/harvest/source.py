@@ -91,8 +91,8 @@ def exclusion_reason(path: str, size: int, extra_globs: list[str]) -> str | None
     return None
 
 
-def _iter_head(repo: Path):
-    proc = subprocess.Popen(["git", "-C", str(repo), "archive", "--format=tar", "HEAD"],
+def _iter_head(repo: Path, rev: str = "HEAD"):
+    proc = subprocess.Popen(["git", "-C", str(repo), "archive", "--format=tar", rev],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, **no_console_kwargs())
     assert proc.stdout is not None
     try:

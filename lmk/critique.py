@@ -35,8 +35,9 @@ class LoopResult:
 class CritiqueLoop:
     def __init__(self, eng: Engine, phase: str, rubric_id: str, unit: str, artifacts: list[str], producer_role: str,
                  criteria_ids: list[str], det_check: Callable[[], list[dict]], validate_artifact: Callable[[], list[str]],
-                 extra_context: str = ""):
+                 extra_context: str = "", fixer_commands: list[str] | None = None):
         self.eng, self.phase, self.unit = eng, phase, unit
+        self.fixer_commands = list(fixer_commands or [])
         self.rubric_id, self.artifacts, self.producer_role = rubric_id, artifacts, producer_role
         rubric = load_rubric(rubric_id)
         self.criteria = {c["id"]: c for c in rubric["criteria"] if c["id"] in criteria_ids}
@@ -70,11 +71,15 @@ class CritiqueLoop:
         if not evidence:
             evidence, severity = [{"ref": f"check:{raised_by}", "summary": "no evidence supplied"}], "info"
         if existing:
+            if existing["status"] == "dispute-upheld" and raised_by.startswith("check:"):
+                return existing  # the critic accepted that this check does not apply here; it stays closed while the check repeats it
             if existing["status"] in CLOSED or existing["status"] == "fixed":
                 existing.update(status="open", round=round_no, reappeared=True, statement=raw["statement"], evidence=evidence,
                                 suggested_fix=raw.get("suggested_fix", existing.get("suggested_fix", "")))
                 self.eng.ledger.emit("critique.finding", phase=self.phase, unit=self.unit, round=round_no, refs=[existing["id"]],
                                      summary=f"reappeared: {truncate(raw['statement'], 120)}")
+            elif existing["status"] == "open" and raised_by.startswith("check:"):  # keep check output current (e.g. new compiler errors)
+                existing.update(statement=raw["statement"], evidence=evidence, round=round_no)
             return existing
         f = {"id": self._new_id(), "phase": self.phase, "rubric": self.rubric_id, "criterion": raw["criterion"], "unit": self.unit,
              "target": targets, "severity": severity, "statement": raw["statement"], "evidence": evidence,
@@ -84,6 +89,11 @@ class CritiqueLoop:
         self.eng.ledger.emit("critique.finding", phase=self.phase, unit=self.unit, round=round_no, refs=[f["id"]],
                              summary=f"[{severity}] {raw['criterion']}: {truncate(raw['statement'], 140)}")
         return f
+
+    def disputable(self, f: dict) -> bool:
+        """Coverage-style checks can be wrong for a specific target (e.g. an endpoint with no failure path); the critic rules on such
+        disputes. Checks marked non-disputable (compiler errors, parity differences, unresolvable evidence) can only be fixed."""
+        return bool(self.criteria.get(f["criterion"], {}).get("disputable"))
 
     def is_blocking(self, f: dict) -> bool:
         return f["severity"] in self.blocking and f["status"] in ("open", "disputed", "fixed")
@@ -196,7 +206,8 @@ class CritiqueLoop:
     def _run_fixer(self, round_no: int, to_fix: list[dict]) -> bool:
         before = self.dir / f"before-round-{round_no + 1}"
         before.mkdir(parents=True, exist_ok=True)
-        for a in self.artifacts:
+        files = [a for a in self.artifacts if not a.endswith("/")]  # directory artifacts (code trees) rely on git checkpoints instead
+        for a in files:
             shutil.copy2(self.eng.ws.root / a, before / Path(a).name)
         notes = self.dir / f"fix-notes-round-{round_no}.yaml"
         notes_rel = self.ws_rel(notes)
@@ -217,10 +228,11 @@ class CritiqueLoop:
 
         spec = AgentSpec(role=self.producer_role, kind="producer", phase=self.phase, unit=self.unit, round=round_no + 1, fresh=True,
                          outputs=[*self.artifacts, notes_rel], validate=check, manual_key=f"fix:{self.unit}:{round_no}",
+                         allow_commands=self.fixer_commands,
                          prompt=fixer_task(self.phase, self.unit, round_no, self.artifacts, self._findings_text(to_fix), notes_rel, self.extra))
         res = self.eng.run_agent(spec)
         if not res.ok:
-            for a in self.artifacts:  # fixer failed: restore the last valid artifact
+            for a in files:  # fixer failed: restore the last valid artifact
                 shutil.copy2(before / Path(a).name, self.eng.ws.root / a)
             return False
         for e in read_yaml(notes, []) or []:
@@ -228,7 +240,7 @@ class CritiqueLoop:
             if not f or f["id"] not in ids:
                 continue
             f["fix_note"] = str(e.get("note", ""))
-            if e["action"] == "disputed" and not f["raised_by"].startswith("check:"):
+            if e["action"] == "disputed" and (not f["raised_by"].startswith("check:") or self.disputable(f)):
                 f["status"] = "disputed"
                 f["dispute"] = {"argument": str(e.get("note", "")), "evidence": [str(x) for x in (e.get("evidence") or [])]}
             else:
@@ -270,9 +282,7 @@ class CritiqueLoop:
                 return self._finish("escalated", round_no, "stalled: no finding was closed this round")
             closed_before = closed_now
             to_fix = [f for f in self.findings if f["status"] == "open" and f["severity"] in self.blocking]
-            if not to_fix:
-                if critic_ran:
-                    return self._finish("passed", round_no)
+            if not to_fix:  # only disputes/fixes awaiting a ruling remain: the next round's critic decides them
                 continue
             if not self._run_fixer(round_no, to_fix):
                 return self._finish("escalated", round_no, "fixer could not produce a valid revision; previous version restored")
