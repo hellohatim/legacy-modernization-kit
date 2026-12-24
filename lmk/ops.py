@@ -394,12 +394,12 @@ def e2e_prod_setup(ws: Workspace) -> dict:
 @operation("e2e_run")
 def e2e_run(ws: Workspace, group: str, system: str = "legacy-local") -> dict:
     from .e2e import describe_failure, load_flows, run_flows
-    from .env import LocalEnv, extend_tool_path
+    from .env import extend_tool_path, make_lab
     from .phases import p2e
     extend_tool_path()
     eng = _engine(ws)
     try:
-        env = LocalEnv(eng)
+        env = make_lab(eng)
         if system == "legacy-prod":
             tgt = p2e.prod_system(eng)
             if tgt is None:
@@ -423,11 +423,11 @@ def e2e_run(ws: Workspace, group: str, system: str = "legacy-local") -> dict:
 # ------------------------------------------------------------------------------------------------- local test environment
 @operation("env")
 def env(ws: Workspace, action: str = "status", target: bool = False) -> dict:
-    from .env import EnvError, LocalEnv, extend_tool_path
+    from .env import EnvError, extend_tool_path, make_lab
     from .phases.p1b import load_dataset
     extend_tool_path()
     eng = _engine(ws)
-    le = LocalEnv(eng)
+    le = make_lab(eng)
     try:
         if action == "down":
             le.down()

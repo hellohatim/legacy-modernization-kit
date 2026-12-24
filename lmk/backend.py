@@ -87,8 +87,9 @@ class FileLock:
     def __init__(self, path: Path, poll_s: float = 0.05):
         self.path = Path(path)
         self.poll_s = poll_s
+        key = os.path.normcase(os.path.abspath(self.path))  # lexical: must not depend on what exists yet
         with FileLock._guard:
-            self._tlock, self._local = FileLock._shared.setdefault(str(self.path.resolve()), (threading.RLock(), threading.local()))
+            self._tlock, self._local = FileLock._shared.setdefault(key, (threading.RLock(), threading.local()))
 
     def __enter__(self) -> "FileLock":
         self._tlock.acquire()

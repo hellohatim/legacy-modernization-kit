@@ -5,7 +5,7 @@ import datetime as dt
 
 from ..critique import CritiqueLoop
 from ..engine import AgentSpec, Engine
-from ..env import LocalEnv
+from ..env import ParityLab, make_lab
 from ..parity import (ORACLE_DIR, call, compare, load_scenarios, load_tokens, masked_sensitive, normalize, scenario_file,
                       validate_scenarios)
 from ..prompts import characterization_task, scenario_amendment_task
@@ -22,7 +22,7 @@ def oracle_file(group: str) -> str:
     return f"{ORACLE_DIR}/{group}.json"
 
 
-def ensure_legacy(eng: Engine, env: LocalEnv) -> None:
+def ensure_legacy(eng: Engine, env: ParityLab) -> None:
     env.db.up()
     legacy = env.legacy()
     if not legacy.healthy() or env.db.psql("select 1", env.db.db).returncode != 0:
@@ -31,7 +31,7 @@ def ensure_legacy(eng: Engine, env: LocalEnv) -> None:
             raise RuntimeError("could not bring up the legacy environment: " + "; ".join(problems))
 
 
-def record_oracle(eng: Engine, env: LocalEnv, group: str, runs: int = 3) -> tuple[dict, list[dict]]:
+def record_oracle(eng: Engine, env: ParityLab, group: str, runs: int = 3) -> tuple[dict, list[dict]]:
     """Replay the group's scenarios `runs` times against legacy. Returns (oracle, deterministic findings)."""
     scs = load_scenarios(eng.ws.root, group)
     tokens = load_tokens(eng.ws.root)
@@ -79,7 +79,7 @@ def coverage_findings(eps: list[dict], scs: list[dict]) -> list[dict]:
     return out
 
 
-def run_group(eng: Engine, env: LocalEnv, group: str, eps: list[dict]) -> None:
+def run_group(eng: Engine, env: ParityLab, group: str, eps: list[dict]) -> None:
     if eng.state.unit(P2, group).get("status") == "done":
         return
     eps = scenario_endpoints(eng, eps)
@@ -123,7 +123,7 @@ def run_group(eng: Engine, env: LocalEnv, group: str, eps: list[dict]) -> None:
                   recorded_on=oracle.get("recorded_on"))
 
 
-def amend_scenarios(eng: Engine, env: LocalEnv, phase: str, group: str, eps: list[dict], findings: list[dict]) -> list[str]:
+def amend_scenarios(eng: Engine, env: ParityLab, phase: str, group: str, eps: list[dict], findings: list[dict]) -> list[str]:
     """Turn review findings about behaviour the golden scenarios never exercise into new scenarios recorded against legacy.
     Returns the ids of the scenarios that were added (scenarios legacy does not answer deterministically as expected are dropped)."""
     out = scenario_file(group)
@@ -160,7 +160,7 @@ def amend_scenarios(eng: Engine, env: LocalEnv, phase: str, group: str, eps: lis
 
 
 def run(eng: Engine) -> None:
-    env = LocalEnv(eng)
+    env = make_lab(eng)
     ensure_legacy(eng, env)
     groups = slice_groups(eng)
     if not groups:

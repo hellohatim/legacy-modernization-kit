@@ -89,7 +89,7 @@ class FileBackendTests(unittest.TestCase):
                     time.sleep(0.02)
                     inside[0] -= 1
 
-        threads = [threading.Thread(target=work) for _ in range(6)]
+        threads = [threading.Thread(target=work, daemon=True) for _ in range(6)]  # a deadlock fails the test, not the run
         for t in threads:
             t.start()
         for t in threads:

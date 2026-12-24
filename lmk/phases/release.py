@@ -5,7 +5,7 @@ import copy
 from collections import Counter, defaultdict
 
 from ..engine import Engine
-from ..env import LocalEnv
+from ..env import ParityLab, make_lab
 from ..parity import SENSITIVE_FIELD, compare, load_scenarios
 from ..util import atomic_write_text, now_iso, read_json, read_yaml, write_json
 from ..e2e import describe_failure, load_flows, run_flows
@@ -39,7 +39,7 @@ def _mutate(node, path=""):
 
 
 def run_p8(eng: Engine) -> None:
-    env = LocalEnv(eng)
+    env = make_lab(eng)
     all_groups = slice_groups(eng)
     groups = [g for g in all_groups if has_scenarios(eng, g)]
     ensure_legacy(eng, env)
@@ -113,7 +113,7 @@ def run_p8(eng: Engine) -> None:
     eng.checkpoint("P8 parity: final replay and report")
 
 
-def final_flows(eng: Engine, env: LocalEnv, groups: list[str]) -> tuple[list[dict], list[str]]:
+def final_flows(eng: Engine, env: ParityLab, groups: list[str]) -> tuple[list[dict], list[str]]:
     """Every group's flows once on each legacy system and on the (running) target. Returns (rows, failure descriptions)."""
     rows, failed = [], []
     systems = legacy_systems(eng, env)
@@ -154,7 +154,7 @@ def open_findings(eng: Engine) -> list[dict]:
 
 
 def run_p9(eng: Engine) -> None:
-    env = LocalEnv(eng)
+    env = make_lab(eng)
     eng.unit_started(P9, "readiness")
     built, _ = env.build_target()
     tested, test_log = env.test_target()

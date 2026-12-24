@@ -6,6 +6,7 @@ from pathlib import Path
 from lmk.backend import BackendError
 from lmk.config import Config
 from lmk.engine import AgentSpec
+from lmk.env import EnvError, LocalLab, make_lab
 from lmk.pipeline import EXIT, run_pipeline
 from lmk.runtimes.base import RunRequest
 from lmk.runtimes.cli_runtimes import ClaudeAdapter, CodexAdapter, CopilotAdapter
@@ -99,6 +100,15 @@ class DispatcherSelection(unittest.TestCase):
             self.assertIsInstance(eng.dispatcher, InlineDispatcher)
             with self.assertRaisesRegex(BackendError, "M11c"):
                 make_dispatcher(Config({"deployment": {"worker_dispatcher": "k8s-job"}}), ws, eng.git)
+
+    def test_parity_lab_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = make_workspace(Path(tmp), fixture_app.build(Path(tmp) / "app"))
+            eng = engine(ws, FakeAdapter())
+            self.assertIsInstance(make_lab(eng), LocalLab)
+            eng.cfg.raw["deployment"]["parity_lab"] = "k8s-pod"
+            with self.assertRaisesRegex(EnvError, "M11c"):
+                make_lab(eng)
 
     def test_runtimes_get_the_shared_cache_as_writable(self):
         req = RunRequest("RUN-1", "r", "p", "u", Path("p.md"), Path("."), Path("."), writable_dirs=[Path("/cache")])

@@ -307,8 +307,9 @@ Budgets, concurrency and stop requests stay with the orchestrator: the dispatche
 Build caches (Cargo `target/`, `node_modules`) are not in git, so each worktree or pod shares a cache directory
 (local) or cache volume (Kubernetes) per engagement instead of building from scratch.
 
-Status in local mode: agent runs go through the dispatcher; checks still run in the workspace until the test
-environment interface (`ParityLab`) is in place. `worker_dispatcher: local-worktree` starts each run from a
+Status in local mode: agent runs go through the dispatcher. Checks reach the database and the apps only through
+the `ParityLab` interface (`local` today) but still run in the workspace; they become dispatched tasks together
+with `k8s-pod` (M11c). `worker_dispatcher: local-worktree` starts each run from a
 snapshot commit of the working tree, so a run sees files the engine has not committed yet, without moving the
 workspace branch. Agents get `CARGO_TARGET_DIR` pointing at `.lmk/cache/cargo-target/`, made writable for them
 with `--add-dir`. Files the workspace ignores (`env/`, `.lmk/env/`, build output) do not come back from a

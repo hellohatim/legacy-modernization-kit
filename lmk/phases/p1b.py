@@ -5,7 +5,7 @@ import datetime as dt
 import json
 
 from ..engine import AgentSpec, Engine
-from ..env import EnvError, LocalEnv
+from ..env import EnvError, ParityLab, make_lab
 from ..parity import FIXTURE_SQL, FIXTURE_TOKENS, call, load_tokens, render_fixture_sql, validate_tokens
 from ..prompts import fixture_task
 from ..util import atomic_write_text
@@ -32,7 +32,7 @@ def endpoint_lines(eps: list[dict]) -> str:
     return "\n".join(f"  - `{e['id']}` {what(e)} (file `{e['file']}`)" for e in eps)
 
 
-def load_dataset(eng: Engine, env: LocalEnv) -> list[str]:
+def load_dataset(eng: Engine, env: ParityLab) -> list[str]:
     """Stop the legacy server, rebuild the database from migrations + fixtures, start it again. Returns problems."""
     legacy = env.legacy()
     legacy.stop()
@@ -50,7 +50,7 @@ def load_dataset(eng: Engine, env: LocalEnv) -> list[str]:
     return []
 
 
-def smoke(eng: Engine, env: LocalEnv) -> tuple[list[str], list[dict]]:
+def smoke(eng: Engine, env: ParityLab) -> tuple[list[str], list[dict]]:
     identity = eng.cfg.get("environment.legacy.identity_path", "/")
     tokens = load_tokens(eng.ws.root)
     problems, rows = [], []
@@ -65,7 +65,7 @@ def smoke(eng: Engine, env: LocalEnv) -> tuple[list[str], list[dict]]:
 
 
 def run(eng: Engine) -> None:
-    env = LocalEnv(eng)
+    env = make_lab(eng)
     ensure_gitignore(eng)
 
     eng.unit_started(P1B, "database")

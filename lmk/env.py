@@ -16,6 +16,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from abc import ABC, abstractmethod
 from pathlib import Path
 
 from .harvest.source import ENV_SAFE, SECRET_FILE_RE, _iter_head
@@ -235,8 +236,52 @@ class AppServer:
 
 
 # --------------------------------------------------------------------------------------------- legacy + target
-class LocalEnv:
-    """Everything P1b-P8 need: the database, the legacy app and the target app, configured from kit.config.yaml."""
+class ParityLab(ABC):
+    """The test environment a check runs against (docs/14 §7): the test database, the legacy app and the target app.
+
+    Checks use only this interface, so they do not care whether these are processes on the machine or containers in the
+    check's pod. Besides the methods, an implementation provides `repo_id`, `db` (build/reset/up/url), `legacy_dir` and
+    `target_dir`; `legacy()` and `target()` return a service with `base_url`, `port`, `healthy()`, `start()`, `stop()`.
+    """
+
+    name = "lab"
+    repo_id: str
+    legacy_dir: Path
+    target_dir: Path
+
+    @abstractmethod
+    def migrations(self) -> list[Path]: ...
+
+    @abstractmethod
+    def legacy_commit(self) -> str: ...
+
+    @abstractmethod
+    def prepare_legacy(self) -> str:
+        """Make the legacy app runnable at the pinned commit; idempotent. Returns a note for the ledger."""
+
+    @abstractmethod
+    def legacy_env(self, port: int) -> dict: ...
+
+    @abstractmethod
+    def legacy(self) -> "AppServer": ...
+
+    @abstractmethod
+    def build_target(self) -> tuple[bool, str]: ...
+
+    @abstractmethod
+    def test_target(self) -> tuple[bool, str]: ...
+
+    @abstractmethod
+    def target(self) -> "AppServer": ...
+
+    @abstractmethod
+    def down(self) -> None: ...
+
+
+class LocalLab(ParityLab):
+    """`parity_lab: local`: a Postgres container and the legacy and target apps as processes on this machine."""
+
+    name = "local"
 
     def __init__(self, eng):
         self.eng = eng
@@ -329,6 +374,15 @@ class LocalEnv:
         for s in (self.legacy(), self.target()):
             s.stop()
         self.db.down()
+
+
+def make_lab(eng) -> ParityLab:
+    kind = eng.cfg.get("deployment.parity_lab", "local")
+    if kind == "local":
+        return LocalLab(eng)
+    if kind == "k8s-pod":
+        raise EnvError("deployment.parity_lab: k8s-pod is not available yet (roadmap M11c); use local")
+    raise EnvError(f"unknown deployment.parity_lab '{kind}' (local | k8s-pod)")
 
 
 def compiler_errors(out: str, limit: int = 25) -> str:

@@ -8,7 +8,7 @@ import json
 from ..critique import CritiqueLoop
 from ..e2e import describe_failure, flow_file, load_flows, run_flows
 from ..engine import AgentSpec, Engine
-from ..env import EnvError, LocalEnv, compiler_errors
+from ..env import EnvError, ParityLab, compiler_errors, make_lab
 from ..parity import call, compare, load_scenarios, load_tokens, normalize, scenario_file
 from ..prompts import builder_task
 from ..util import read_json, truncate, write_json
@@ -22,7 +22,7 @@ from .p5 import load_plan
 SEALED = ["parity/scenarios", "parity/fixtures", "parity/flows", "parity/files"]
 
 
-def fresh_oracle(eng: Engine, env: LocalEnv, group: str) -> dict:
+def fresh_oracle(eng: Engine, env: ParityLab, group: str) -> dict:
     """Outputs that depend on today's date (overdue, current period) make an oracle recorded on another day stale: re-record."""
     oracle = read_json(eng.ws.root / oracle_file(group), {}) or {}
     if oracle.get("recorded_on") != dt.date.today().isoformat() or not oracle.get("responses"):
@@ -33,7 +33,7 @@ def fresh_oracle(eng: Engine, env: LocalEnv, group: str) -> dict:
     return oracle
 
 
-def replay(eng: Engine, env: LocalEnv, group: str, oracle: dict) -> tuple[list[dict], int]:
+def replay(eng: Engine, env: ParityLab, group: str, oracle: dict) -> tuple[list[dict], int]:
     """Replay a group against the (already started) target. Returns (per-scenario results, passed count)."""
     tokens = load_tokens(eng.ws.root)
     base = env.target().base_url
@@ -52,7 +52,7 @@ def has_scenarios(eng: Engine, group: str) -> bool:
     return bool(load_scenarios(eng.ws.root, group))
 
 
-def run_target_flows(eng: Engine, env: LocalEnv, group: str) -> tuple[list[dict], dict[str, dict]]:
+def run_target_flows(eng: Engine, env: ParityLab, group: str) -> tuple[list[dict], dict[str, dict]]:
     """Run a group's flows against the (already started) target with locally minted sessions. Only flows that passed on legacy
     are an oracle; the others are not run."""
     legacy = read_json(eng.ws.root / f"parity/results/flows-legacy-{group}.json", {}) or {}
@@ -65,7 +65,7 @@ def run_target_flows(eng: Engine, env: LocalEnv, group: str) -> tuple[list[dict]
     return results, {f["id"]: f for f in flows}
 
 
-def check_unit(eng: Engine, env: LocalEnv, groups: list[str], build_crit: str, parity_crit: str, flow_crit: str | None = None) -> list[dict]:
+def check_unit(eng: Engine, env: ParityLab, groups: list[str], build_crit: str, parity_crit: str, flow_crit: str | None = None) -> list[dict]:
     flow_crit = flow_crit or parity_crit
     out: list[dict] = []
     tampered = eng.git.dirty(SEALED)
@@ -100,7 +100,7 @@ def check_unit(eng: Engine, env: LocalEnv, groups: list[str], build_crit: str, p
     return out
 
 
-def _replay_and_flows(eng: Engine, env: LocalEnv, groups: list[str], oracles: dict, parity_crit: str, flow_crit: str) -> list[dict]:
+def _replay_and_flows(eng: Engine, env: ParityLab, groups: list[str], oracles: dict, parity_crit: str, flow_crit: str) -> list[dict]:
     out: list[dict] = []
     for g in groups:
         if g in oracles:
@@ -127,7 +127,7 @@ def _replay_and_flows(eng: Engine, env: LocalEnv, groups: list[str], oracles: di
     return out
 
 
-def build_unit(eng: Engine, env: LocalEnv, phase: str, rubric: str, group: str, eps: list[dict], foundation: bool, check_groups: list[str]) -> None:
+def build_unit(eng: Engine, env: ParityLab, phase: str, rubric: str, group: str, eps: list[dict], foundation: bool, check_groups: list[str]) -> None:
     if eng.state.unit(phase, group).get("status") == "done":
         return
     eng.unit_started(phase, group)
@@ -190,7 +190,7 @@ def build_unit(eng: Engine, env: LocalEnv, phase: str, rubric: str, group: str, 
 
 
 def run_p6(eng: Engine) -> None:
-    env = LocalEnv(eng)
+    env = make_lab(eng)
     plan = load_plan(eng)
     groups = slice_groups(eng)
     pilot = plan.get("pilot_group") or next(iter(groups))
@@ -198,7 +198,7 @@ def run_p6(eng: Engine) -> None:
 
 
 def run_p7(eng: Engine) -> None:
-    env = LocalEnv(eng)
+    env = make_lab(eng)
     plan = load_plan(eng)
     groups = slice_groups(eng)
     pilot = plan.get("pilot_group")

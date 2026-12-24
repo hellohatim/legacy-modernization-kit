@@ -10,7 +10,7 @@ from ..critique import CritiqueLoop
 from ..e2e import (FILES_DIR, Target, blocked_path, cookie, coverage, describe_failure, flow_file, load_flow_doc, load_flows,
                    mint_session, run_flows, validate_flows, _paths_of)
 from ..engine import AgentSpec, Engine
-from ..env import LocalEnv
+from ..env import ParityLab, make_lab
 from ..parity import call
 from ..prompts import flows_task
 from ..util import read_json, truncate, write_json
@@ -34,7 +34,7 @@ def ensure_files(eng: Engine) -> list[str]:
     return sorted(p.name for p in d.iterdir() if p.is_file())
 
 
-def local_system(eng: Engine, env: LocalEnv, name: str, base: str) -> Target:
+def local_system(eng: Engine, env: ParityLab, name: str, base: str) -> Target:
     cfg = eng.cfg.get("e2e", {}) or {}
     sess = cfg.get("sessions") or {}
     cname = sess.get("cookie", "authjs.session-token")
@@ -127,7 +127,7 @@ def prod_system(eng: Engine) -> Target | None:
                   roles=tuple(prod.get("roles") or ("owner", "anonymous")))
 
 
-def legacy_systems(eng: Engine, env: LocalEnv) -> dict[str, Target]:
+def legacy_systems(eng: Engine, env: ParityLab) -> dict[str, Target]:
     out = {"legacy-local": local_system(eng, env, "legacy-local", env.legacy().base_url)}
     p = prod_system(eng)
     if p:
@@ -139,7 +139,7 @@ def prod_eligible(flow: dict, prod: Target | None) -> bool:
     return bool(prod) and flow.get("role") in prod.roles and not any(blocked_path(p, prod.blocked) for p in _paths_of(flow))
 
 
-def fresh_db(eng: Engine, env: LocalEnv) -> None:
+def fresh_db(eng: Engine, env: ParityLab) -> None:
     """Restore the seeded dataset (flows write to it; API oracles assume it) and wait until the servers answer again."""
     env.db.reset()
     for srv in (env.legacy(), env.target()):
@@ -150,7 +150,7 @@ def fresh_db(eng: Engine, env: LocalEnv) -> None:
                 time.sleep(1)
 
 
-def check_legacy(eng: Engine, env: LocalEnv, group: str, ep_ids: set[str]) -> tuple[list[dict], dict]:
+def check_legacy(eng: Engine, env: ParityLab, group: str, ep_ids: set[str]) -> tuple[list[dict], dict]:
     """Run the group's flows on every applicable legacy system. Returns (findings, results)."""
     flows = load_flows(eng.ws.root, group)
     doc = load_flow_doc(eng.ws.root, group)
@@ -225,7 +225,7 @@ def prod_note(eng: Engine) -> str:
             f"These paths are blocked on production (flows that open them run on the local copy only): {', '.join(prod.get('blocked') or [])}.")
 
 
-def run_group(eng: Engine, env: LocalEnv, group: str, eps: list[dict]) -> None:
+def run_group(eng: Engine, env: ParityLab, group: str, eps: list[dict]) -> None:
     if eng.state.unit(P2E, group).get("status") == "done":
         return
     feps = flow_endpoints(eps)
@@ -269,7 +269,7 @@ def run_group(eng: Engine, env: LocalEnv, group: str, eps: list[dict]) -> None:
 
 
 def run(eng: Engine) -> None:
-    env = LocalEnv(eng)
+    env = make_lab(eng)
     ensure_legacy(eng, env)
     groups = slice_groups(eng)
     results = eng.parallel(list(groups.items()), lambda kv: run_group(eng, env, kv[0], kv[1]))
