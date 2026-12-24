@@ -10,7 +10,7 @@ from .util import read_yaml
 
 DEFAULTS: dict[str, Any] = {
     "engagement": {"name": "engagement", "kit_version": "0.1.0", "autonomy": "L3-autonomous"},
-    "deployment": {"mode": "local", "workflow_backend": "git-local", "worker_dispatcher": "local-worktree",
+    "deployment": {"mode": "local", "workflow_backend": "git-local", "worker_dispatcher": "inline",
                    "graph_store": "sqlite-embedded", "vector_store": "none", "secret_resolver": "env"},
     "agent_runtime": {
         "provider": "copilot",            # copilot | codex | claude | manual

@@ -10,7 +10,7 @@ deployment:                        # docs/14-hosting-and-deployment.md
   mode: self-hosted                # local | self-hosted | saas
   workflow_backend: postgres       # git-local (local) | postgres (self-hosted, saas)
   state_db: vault://lmk/orchestrator-postgres   # postgres backend only: orchestrator state, events, job queue
-  worker_dispatcher: k8s-job       # local-worktree | k8s-job | runner-queue (saas)
+  worker_dispatcher: k8s-job       # inline | local-worktree (local) | k8s-job | runner-queue (saas)
   parity_lab: k8s-pod              # local | k8s-pod (database + legacy app as sidecars of each check pod)
   workspace_repo: https://git.acme.internal/lmk/loan-origination-modernization.git   # self-hosted, saas
   graph_store: kuzu-embedded       # sqlite-embedded | kuzu-embedded | neo4j

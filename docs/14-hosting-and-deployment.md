@@ -209,7 +209,7 @@ To avoid forking the kit per mode, code against five interfaces and select imple
 | Interface | Owns | Local | Self-hosted / SaaS |
 |---|---|---|---|
 | `WorkflowBackend` | Progress state, events, ID counters, named locks, stop requests, active runs | `git-local` (files in `.lmk/`) | `postgres` |
-| `WorkerDispatcher` | Running one task (agent run or check) and returning its commit and result | `local-worktree` | `k8s-job` (self-hosted), `runner-queue` (SaaS) |
+| `WorkerDispatcher` | Running one task (agent run or check) and returning its commit and result | `inline` (default: in the workspace, guarded by a before/after scan) or `local-worktree` (one git worktree per task) | `k8s-job` (self-hosted), `runner-queue` (SaaS) |
 | `ParityLab` | The test database, legacy app and target app a check runs against | `local` (processes and a database container on the machine) | `k8s-pod` (sidecars in the check's pod) |
 | `GraphStore` | The evidence graph | `sqlite-embedded` (built) or `kuzu-embedded` | the same, or `neo4j` for very large estates |
 | `SecretResolver` | Secret references in config | `env://` | `vault://` (resolved on the worker) |
@@ -306,6 +306,13 @@ Budgets, concurrency and stop requests stay with the orchestrator: the dispatche
 `agent_runtime.max_parallel_agents` tasks, and a stop request lets in-flight tasks finish and starts no new ones.
 Build caches (Cargo `target/`, `node_modules`) are not in git, so each worktree or pod shares a cache directory
 (local) or cache volume (Kubernetes) per engagement instead of building from scratch.
+
+Status in local mode: agent runs go through the dispatcher; checks still run in the workspace until the test
+environment interface (`ParityLab`) is in place. `worker_dispatcher: local-worktree` starts each run from a
+snapshot commit of the working tree, so a run sees files the engine has not committed yet, without moving the
+workspace branch. Agents get `CARGO_TARGET_DIR` pointing at `.lmk/cache/cargo-target/`, made writable for them
+with `--add-dir`. Files the workspace ignores (`env/`, `.lmk/env/`, build output) do not come back from a
+worktree, so `inline` stays the default until a full engagement has run with worktrees.
 
 ### 11.4 Why Postgres and not Temporal
 

@@ -16,14 +16,10 @@ from .gitops import WorkspaceGit
 from .ledger import Ledger
 from .prompts import compose
 from .runtimes import Adapter, RunRequest, default_registry
-from .scope import changed, is_allowed, tree_stat
 from .state import State
+from .tasks import Task, TaskResult, WorkerDispatcher, make_dispatcher
 from .util import now_iso, truncate
 from .workspace import Workspace
-
-
-PROTECTED = ("evidence/raw/", "kit.config.yaml", ".gitignore")
-KNOWN_TOP = {"model", "critique", "questions", "evidence", "reports", "parity", "design", "plan", "target"}
 
 
 class Halt(Exception):
@@ -75,7 +71,7 @@ class AgentResult:
 
 class Engine:
     def __init__(self, ws: Workspace, cfg: Config | None = None, registry: dict[str, Adapter] | None = None,
-                 backend: WorkflowBackend | None = None):
+                 backend: WorkflowBackend | None = None, dispatcher: WorkerDispatcher | None = None):
         self.ws = ws
         self.cfg = cfg or Config.load(ws.config_file)
         self.backend = backend or make_backend(self.cfg, ws)
@@ -84,6 +80,7 @@ class Engine:
         self.ledger = Ledger(self.backend, self.engagement)
         self.registry = registry or default_registry()
         self.git = WorkspaceGit(ws.root)
+        self.dispatcher = dispatcher or make_dispatcher(self.cfg, ws, self.git)
         self.resolver = EvidenceResolver(ws, self.cfg.get("discovery.max_evidence_range_lines", 80))
         self._active: dict[str, list[str]] = {}
         self._active_lock = threading.Lock()
@@ -153,25 +150,34 @@ class Engine:
             def emit(ev_type: str, **fields: Any) -> None:
                 self.ledger.emit(ev_type, runtime=runtime, **ctx, **fields)
 
-            before = tree_stat(self.ws.root)
-            with self._active_lock:
-                self._active[run_id] = list(spec.outputs)
-            try:
-                emit("run.status", status="running")
-                req = RunRequest(run_id=run_id, role=spec.role, phase=spec.phase, unit=spec.unit, prompt_path=prompt_path,
-                                 cwd=self.ws.root, run_dir=run_dir, timeout_s=int(self.cfg.get("agent_runtime.timeout_s", 1800)),
+            extra_env, writable = self.dispatcher.run_env()
+
+            def work(cwd: Path):
+                task_prompt = prompt_path
+                if cwd != self.ws.root:  # the runtime reads the prompt relative to its working directory
+                    task_prompt = cwd / self.ws.rel(prompt_path)
+                    task_prompt.parent.mkdir(parents=True, exist_ok=True)
+                    task_prompt.write_bytes(prompt_path.read_bytes())
+                req = RunRequest(run_id=run_id, role=spec.role, phase=spec.phase, unit=spec.unit, prompt_path=task_prompt,
+                                 cwd=cwd, run_dir=run_dir, timeout_s=int(self.cfg.get("agent_runtime.timeout_s", 1800)),
                                  model=self.model_for(provider, spec.kind), round=spec.round,
                                  stall_s=int(self.cfg.get("agent_runtime.stall_timeout_s", 600)),
                                  effort=(self.cfg.get("agent_runtime.effort", {}) or {}).get(f"{provider}:{spec.kind}")
                                  or (self.cfg.get("agent_runtime.effort", {}) or {}).get(provider),
-                                 allow_commands=list(spec.allow_commands))
-                res = adapter.run(req, emit)
+                                 allow_commands=list(spec.allow_commands), env=extra_env, writable_dirs=writable)
+                return adapter.run(req, emit)
+
+            with self._active_lock:
+                self._active[run_id] = list(spec.outputs)
+            try:
+                emit("run.status", status="running")
+                task = self.dispatcher.run(Task(id=run_id, phase=spec.phase, unit=spec.unit, allowed=list(spec.outputs)), work)
             finally:
                 with self._active_lock:
                     self._active.pop(run_id, None)
-            after = tree_stat(self.ws.root)
+            res = task.value
 
-            violations = self._enforce_scope(spec, run_id, before, after, ctx)
+            violations = self._scope_problems(task, ctx)
             usage = {k: v for k, v in (res.usage or {}).items() if k in ("input_tokens", "output_tokens", "duration_ms")}
             if res.cost_usd is not None:
                 usage["cost_usd"] = res.cost_usd
@@ -196,28 +202,16 @@ class Engine:
             feedback = problems
         return last
 
-    def _enforce_scope(self, spec: AgentSpec, run_id: str, before: dict, after: dict, ctx: dict) -> list[str]:
-        # Units run in parallel and the engine itself writes other units' files meanwhile, so the guard protects what an agent
-        # must never touch: the read-only source snapshot and the config, and removes stray files in unknown places.
-        modified, deleted, added = changed(before, after)
-        allowed = list(spec.outputs)
-        bad_mod = [p for p in modified + deleted if p.startswith(PROTECTED) and not is_allowed(p, allowed)]
-        bad_add = [p for p in added if not is_allowed(p, allowed)
-                   and (p.startswith(PROTECTED) or "/" not in p or p.split("/", 1)[0] not in KNOWN_TOP)]
+    def _scope_problems(self, task: TaskResult, ctx: dict) -> list[str]:
         problems: list[str] = []
-        if bad_mod:
-            failed = self.git.restore(bad_mod)
-            self.ledger.emit("run.status", summary=f"scope violation: modified/deleted {len(bad_mod)} file(s) outside scope, restored",
-                             refs=bad_mod[:10], needs_human=True, **ctx)
-            problems.append("you modified files outside your assigned outputs (reverted): " + ", ".join(bad_mod[:5])
-                            + (f"; could not restore: {failed}" if failed else ""))
-        for p in bad_add:
-            try:
-                (self.ws.root / p).unlink()
-            except OSError:
-                pass
-        if bad_add:
-            self.ledger.emit("run.status", summary=f"removed {len(bad_add)} stray file(s) written outside scope", refs=bad_add[:10], **ctx)
+        if task.reverted:
+            self.ledger.emit("run.status", summary=f"scope violation: modified/deleted {len(task.reverted)} file(s) outside scope, restored",
+                             refs=task.reverted[:10], needs_human=True, **ctx)
+            problems.append("you modified files outside your assigned outputs (reverted): " + ", ".join(task.reverted[:5])
+                            + (f"; could not restore: {task.unrestored}" if task.unrestored else ""))
+        if task.dropped:
+            self.ledger.emit("run.status", summary=f"removed {len(task.dropped)} stray file(s) written outside scope",
+                             refs=task.dropped[:10], **ctx)
         return problems
 
     def _manual(self, spec: AgentSpec, run_id: str, prompt_path: Path, ctx: dict, runtime: dict) -> AgentResult:

@@ -42,6 +42,8 @@ class CopilotAdapter(CliAdapter):
             cmd += [f"--deny-tool=shell({c})" for c in COPILOT_DENIED_COMMANDS]
         else:
             cmd.append("--deny-tool=shell")
+        for d in req.writable_dirs:
+            cmd += ["--add-dir", str(d)]
         if req.model:
             cmd += ["--model", req.model]
         return cmd
@@ -107,6 +109,8 @@ class CodexAdapter(CliAdapter):
                "-o", str(last)]
         for override in CODEX_LOCKDOWN + [f"mcp_servers.{n}.enabled=false" for n in codex_mcp_servers()]:
             cmd += ["-c", override]
+        for d in req.writable_dirs:
+            cmd += ["--add-dir", str(d)]
         if req.model:
             cmd += ["-m", req.model]
         if req.effort:
@@ -154,6 +158,8 @@ class ClaudeAdapter(CliAdapter):
                "--permission-mode", "dontAsk",
                "--allowedTools", ",".join(["Read", "Glob", "Grep", "Write", "Edit", *[f"Bash({c}:*)" for c in req.allow_commands]]),
                "--no-session-persistence"]
+        for d in req.writable_dirs:
+            cmd += ["--add-dir", str(d)]
         if req.model:
             cmd += ["--model", req.model]
         return cmd

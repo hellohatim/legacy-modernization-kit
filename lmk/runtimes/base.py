@@ -28,8 +28,8 @@ class RunRequest:
     role: str
     phase: str
     unit: str
-    prompt_path: Path          # prompt file inside the workspace (.lmk/runs/<id>/prompt.md)
-    cwd: Path                  # workspace root; the agent works here
+    prompt_path: Path          # prompt file under `cwd` (.lmk/runs/<id>/prompt.md)
+    cwd: Path                  # the task's working copy (workspace root, or its worktree); the agent works here
     run_dir: Path              # where transcripts are written
     timeout_s: int = 1800
     model: str | None = None
@@ -37,6 +37,8 @@ class RunRequest:
     effort: str | None = None  # reasoning effort where the runtime supports it (codex: low|medium|high)
     stall_s: int = 0           # kill the run if the CLI emits nothing for this long (0 = disabled)
     allow_commands: list[str] = field(default_factory=list)   # shell commands the agent may run (e.g. ["cargo"])
+    env: dict[str, str] = field(default_factory=dict)          # extra environment, e.g. a shared build cache location
+    writable_dirs: list[Path] = field(default_factory=list)    # writable besides `cwd` (the shared build cache)
 
 
 @dataclass
@@ -132,7 +134,7 @@ class CliAdapter(Adapter):
 
         popen_kwargs: dict[str, Any] = dict(
             cwd=str(req.cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", errors="replace", env={**os.environ, "NO_COLOR": "1"},
+            text=True, encoding="utf-8", errors="replace", env={**os.environ, "NO_COLOR": "1", **req.env},
         )
         if sys.platform == "win32":
             popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW

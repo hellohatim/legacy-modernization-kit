@@ -1,4 +1,4 @@
-"""Operations layer (docs/14 Â§7): every human or operator action is one function here.
+﻿"""Operations layer (docs/14 Â§7): every human or operator action is one function here.
 
 The local CLI calls these functions in-process; the Control API exposes the same functions. Operations return plain,
 JSON-serializable data and raise `OpError` for anything the caller has to fix. Formatting is the client's job.
@@ -50,6 +50,7 @@ engagement:
 
 deployment:
   mode: local
+  # worker_dispatcher: local-worktree   # run each agent in its own git worktree (default: inline, in the workspace)
 
 agent_runtime:
   provider: {provider}            # producer agents: copilot | codex | claude | manual
