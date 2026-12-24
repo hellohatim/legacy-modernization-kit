@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import base64
 import os
-import threading
 import time
 from pathlib import Path
 
@@ -19,7 +18,7 @@ from .common import P2E, features_for, flow_endpoints, load_eps, repo_ids, slice
 from .p1b import endpoint_lines
 from .p2 import all_rule_ids, ensure_legacy
 
-CHECK_LOCK = threading.Lock()  # flow checks share the local database (reset before and after) - one at a time
+CHECK_LOCK = "test-database"  # backend lock: checks share the test database (reset before and after) - one at a time
 _TOKENS: dict[tuple[str, str], str] = {}
 _TINY_PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
 _TINY_PDF = (b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj "
@@ -102,7 +101,6 @@ def prod_setup(eng: Engine, echo=print) -> str:
     return bid
 
 
-_PROD_LOCK = threading.Lock()
 _PROD_SKIP_NOTED: set[str] = set()
 
 
@@ -118,7 +116,7 @@ def prod_system(eng: Engine) -> Target | None:
             _PROD_SKIP_NOTED.add(str(eng.ws.root))
             eng.ledger.emit("decision", summary=f"production flows skipped for now: {exc}; they run as soon as the file exists")
         return None
-    with _PROD_LOCK:
+    with eng.backend.lock("production-setup"):
         bid = (prod.get("test_building") or {}).get("id") or (read_json(prod_building_file(eng), {}) or {}).get("id")
         if not bid:
             bid = prod_setup(eng, echo=lambda *_: None)
@@ -157,7 +155,7 @@ def check_legacy(eng: Engine, env: LocalEnv, group: str, ep_ids: set[str]) -> tu
     flows = load_flows(eng.ws.root, group)
     doc = load_flow_doc(eng.ws.root, group)
     by_id = {f["id"]: f for f in flows}
-    with CHECK_LOCK:
+    with eng.backend.lock(CHECK_LOCK):
         ensure_legacy(eng, env)
         systems = legacy_systems(eng, env)
         prod = systems.get("legacy-prod")

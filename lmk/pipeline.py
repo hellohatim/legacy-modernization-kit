@@ -57,8 +57,7 @@ def preflight(eng: Engine) -> list[str]:
 
 
 def run_pipeline(eng: Engine, until: str | None = None, only: str | None = None, echo: Callable[[str], None] = print) -> int:
-    if eng.stop_file.exists():
-        eng.stop_file.unlink()
+    eng.backend.clear_stop()
     selected = phase_ids()
     if only:
         selected = [resolve_phase(only)]

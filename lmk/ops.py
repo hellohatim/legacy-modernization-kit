@@ -1,4 +1,4 @@
-"""Operations layer (docs/14 §7): every human or operator action is one function here.
+"""Operations layer (docs/14 Â§7): every human or operator action is one function here.
 
 The local CLI calls these functions in-process; the Control API exposes the same functions. Operations return plain,
 JSON-serializable data and raise `OpError` for anything the caller has to fix. Formatting is the client's job.
@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import __version__
+from .backend import BackendError, WorkflowBackend, make_backend
+from .config import Config
 from .engine import AgentSpec, Engine
 from .gitops import WorkspaceGit
 from .pipeline import PHASES, phase_ids, resolve_phase, run_pipeline
@@ -85,15 +87,22 @@ critique:
 
 
 # ------------------------------------------------------------------------------------------------- shared helpers
+def _engine(ws: Workspace) -> Engine:
+    try:
+        return Engine(ws)
+    except BackendError as exc:
+        raise OpError(str(exc)) from exc
+
+
+def _backend(ws: Workspace) -> WorkflowBackend:
+    try:
+        return make_backend(Config.load(ws.config_file), ws)
+    except BackendError as exc:
+        raise OpError(str(exc)) from exc
+
+
 def running_pid(ws: Workspace) -> int | None:
-    if ws.pid_file.exists():
-        try:
-            pid = int(ws.pid_file.read_text().strip())
-        except ValueError:
-            return None
-        if pid_alive(pid):
-            return pid
-    return None
+    return _backend(ws).runner()
 
 
 def _phase(token: str) -> str:
@@ -154,7 +163,7 @@ def init(app_path: str, workspace_dir: str | None = None, name: str | None = Non
 @operation("doctor")
 def doctor(ws: Workspace) -> dict:
     """Preflight: repos, git and both agent runtimes."""
-    eng = Engine(ws)
+    eng = _engine(ws)
     repos = [{"id": r["id"], "path": r["path"], "exists": Path(r["path"]).expanduser().is_dir()} for r in eng.cfg.repos]
     g = subprocess.run(["git", "--version"], capture_output=True, text=True)
     runtimes = []
@@ -170,7 +179,7 @@ def doctor(ws: Workspace) -> dict:
 @operation("doctor_smoke")
 def doctor_smoke(ws: Workspace, kind: str) -> dict:
     """Run a trivial agent task on the producer or critic runtime."""
-    eng = Engine(ws)
+    eng = _engine(ws)
     name, _ = eng.adapter_for(kind)
     rel = f".lmk/smoke/{kind}-{name}.txt"
     (ws.root / ".lmk" / "smoke").mkdir(parents=True, exist_ok=True)
@@ -181,19 +190,21 @@ def doctor_smoke(ws: Workspace, kind: str) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------- run / stop
-def _refuse_if_running(ws: Workspace) -> None:
-    pid = running_pid(ws)
-    if pid and pid != os.getpid():
-        raise OpError(f"a run is already active (pid {pid}). Use `lmk watch` / `lmk status`, or `lmk stop`.")
+def _claim_runner(backend: WorkflowBackend, pid: int, may_hold: int | None = None) -> None:
+    """Record `pid` as the engagement's runner, unless another live process already is (`may_hold` excepted)."""
+    current = backend.runner()
+    if current and current != may_hold:
+        raise OpError(f"a run is already active (pid {current}). Use `lmk watch` / `lmk status`, or `lmk stop`.")
+    backend.set_runner(pid)
 
 
 @operation("run")
 def start_run(ws: Workspace, until: str | None = None, only: str | None = None) -> dict:
     """Start the pipeline in the background; it resumes where the last run stopped."""
-    _refuse_if_running(ws)
     for token in (until, only):
         if token:
             _phase(token)
+    backend = _backend(ws)
     cmd = [sys.executable, "-m", "lmk", "--workspace", str(ws.root), "run", "--foreground"]
     if until:
         cmd += ["--until", until]
@@ -202,34 +213,35 @@ def start_run(ws: Workspace, until: str | None = None, only: str | None = None) 
     flags = 0
     if os.name == "nt":
         flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-    log = ws.run_log.open("ab")
-    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, creationflags=flags,
-                            close_fds=True, cwd=str(ws.root), **({} if os.name == "nt" else {"start_new_session": True}))
-    ws.pid_file.write_text(str(proc.pid))
+    with backend.lock("runner"):
+        current = backend.runner()
+        if current:
+            raise OpError(f"a run is already active (pid {current}). Use `lmk watch` / `lmk status`, or `lmk stop`.")
+        log = ws.run_log.open("ab")
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, creationflags=flags,
+                                close_fds=True, cwd=str(ws.root), **({} if os.name == "nt" else {"start_new_session": True}))
+        backend.set_runner(proc.pid)
     return {"pid": proc.pid, "log": str(ws.run_log)}
 
 
 def run_here(ws: Workspace, until: str | None = None, only: str | None = None, echo: Callable[[str], None] = print) -> int:
     """Run the pipeline in this process (local mode only); returns the pipeline exit code."""
-    _refuse_if_running(ws)
-    ws.pid_file.write_text(str(os.getpid()))
+    eng = _engine(ws)
+    with eng.backend.lock("runner"):
+        _claim_runner(eng.backend, os.getpid(), may_hold=os.getpid())  # `lmk run` records the child's pid before it starts
     try:
-        return run_pipeline(Engine(ws), until=until, only=only, echo=echo)
+        return run_pipeline(eng, until=until, only=only, echo=echo)
     finally:
-        try:
-            ws.pid_file.unlink()
-        except OSError:
-            pass
+        eng.backend.clear_runner()
 
 
 @operation("stop")
 def stop(ws: Workspace, now: bool = False) -> dict:
-    eng = Engine(ws)
-    pid = running_pid(ws)
+    eng = _engine(ws)
+    pid = eng.backend.runner()
     if not pid:
         return {"was_running": False, "killed": False}
-    eng.stop_file.parent.mkdir(parents=True, exist_ok=True)
-    eng.stop_file.write_text(f"stop requested {time.time()}")
+    eng.backend.request_stop()
     if not now:
         return {"was_running": True, "pid": pid, "killed": False}
     kill_pid(pid)
@@ -237,17 +249,14 @@ def stop(ws: Workspace, now: bool = False) -> dict:
         if not pid_alive(pid):
             break
         time.sleep(0.5)
-    try:
-        ws.pid_file.unlink()
-    except OSError:
-        pass
+    eng.backend.clear_runner()
     st = eng.state
-    st.reload()
-    for phase_id, units in st.data["units"].items():
+    data = st.data
+    for phase_id, units in data["units"].items():
         for u, v in units.items():
             if v.get("status") == "running":
                 st.set_unit(phase_id, u, "interrupted")
-    for ph, v in st.data["phases"].items():
+    for ph, v in data["phases"].items():
         if v.get("status") == "running":
             st.set_phase(ph, "halted", reason="killed")
     eng.ledger.emit("phase.halted", summary="run killed by `lmk stop --now`")
@@ -257,23 +266,23 @@ def stop(ws: Workspace, now: bool = False) -> dict:
 # ------------------------------------------------------------------------------------------------- status / events / logs
 @operation("status")
 def status(ws: Workspace) -> dict:
-    eng = Engine(ws)
-    st = eng.state
+    eng = _engine(ws)
+    data = eng.state.data
     events = list(eng.ledger.read())
-    pid = running_pid(ws)
+    pid = eng.backend.runner()
     phases = []
     for pid_, _, desc in PHASES:
-        p = st.data["phases"].get(pid_, {"status": "pending"})
+        p = data["phases"].get(pid_, {"status": "pending"})
         detail = (p.get("error") or p.get("reason") or p.get("waiting_on") or "") if p["status"] in ("failed", "halted", "waiting") else ""
         phases.append({"id": pid_, "status": p["status"], "description": desc, "detail": detail,
-                       "units": [{"id": uid, **u} for uid, u in st.units(pid_).items()]})
+                       "units": [{"id": uid, **u} for uid, u in data["units"].get(pid_, {}).items()]})
     now = dt.datetime.now(dt.timezone.utc)
     active = [{**r, "age_s": int((now - dt.datetime.fromisoformat(r["started"])).total_seconds())} for r in active_runs(events).values()]
     last_start = max((i for i, e in enumerate(events) if e["type"] == "phase.started"), default=-1)
     return {"engagement": eng.engagement, "workspace": str(ws.root), "running": bool(pid), "pid": pid,
             "runtimes": {"producer": eng.cfg.get("agent_runtime.provider"), "critic": eng.cfg.get("agent_runtime.critic_provider")},
-            "runs_used": st.data["counters"].get("runs", 0), "max_runs": eng.cfg.get("agent_runtime.max_agent_runs"),
-            "phases": phases, "active_runs": active, "state": st.data,
+            "runs_used": data["counters"].get("runs", 0), "max_runs": eng.cfg.get("agent_runtime.max_agent_runs"),
+            "phases": phases, "active_runs": active, "state": data,
             "needs_attention": [e for e in events[last_start:] if e.get("needs_human")][-5:],  # only since the latest (re)start
             "recent_events": events[-8:]}
 
@@ -281,9 +290,9 @@ def status(ws: Workspace) -> dict:
 @operation("events")
 def events(ws: Workspace, start: int = 0) -> dict:
     """Events from position `start` on, the position to continue from, and whether a run is active."""
-    eng = Engine(ws)
+    eng = _engine(ws)
     evs = list(eng.ledger.read())
-    return {"events": evs[start:], "next": len(evs), "running": bool(running_pid(ws))}
+    return {"events": evs[start:], "next": len(evs), "running": bool(eng.backend.runner())}
 
 
 @operation("logs")
@@ -308,14 +317,14 @@ def logs(ws: Workspace, run_id: str | None = None, lines: int = 30) -> dict:
 @operation("questions")
 def questions(ws: Workspace) -> dict:
     from .questions import load_final
-    return {"questions": load_final(Engine(ws))["questions"], "pack": str(ws.root / "questions" / "packs" / "pack-001.md")}
+    return {"questions": load_final(_engine(ws))["questions"], "pack": str(ws.root / "questions" / "packs" / "pack-001.md")}
 
 
 @operation("answer")
 def answer(ws: Workspace, items: list[dict], by: str = "cli-user") -> dict:
     """Record SME answers: items are {id, option, comment?}. All items are checked before any is recorded."""
     from .questions import load_final, record_answer
-    eng = Engine(ws)
+    eng = _engine(ws)
     known = {q["id"]: q for q in load_final(eng)["questions"]}
     for it in items:
         q = known.get(it["id"])
@@ -335,15 +344,14 @@ def answer(ws: Workspace, items: list[dict], by: str = "cli-user") -> dict:
 @operation("retry")
 def retry(ws: Workspace, phase: str, unit: str | None = None) -> dict:
     """Start a phase or unit over; its previous results and critique history are dropped (git keeps them)."""
-    eng = Engine(ws)
+    eng = _engine(ws)
     pid = _phase(phase)
     st = eng.state
     units = st.units(pid)
     targets = [unit] if unit else list(units)
     for u in targets:
         if u in units:
-            st.data["units"][pid][u] = {"status": "pending"}
-            st.save()
+            st.reset_unit(pid, u)
             units_dir = ws.critique / pid / u
             if units_dir.exists():
                 shutil.rmtree(units_dir)
@@ -355,7 +363,7 @@ def retry(ws: Workspace, phase: str, unit: str | None = None) -> dict:
 @operation("reopen")
 def reopen(ws: Workspace, phase: str, unit: str | None = None) -> dict:
     """Resume finished units with their work and critique history (unlike retry, which starts them over)."""
-    eng = Engine(ws)
+    eng = _engine(ws)
     pid = _phase(phase)
     st = eng.state
     units = st.units(pid)
@@ -363,9 +371,8 @@ def reopen(ws: Workspace, phase: str, unit: str | None = None) -> dict:
     for u in targets:
         if u not in units:
             raise OpError(f"unknown unit {u} in {pid}", 2)
-        st.data["units"][pid][u]["status"] = "pending"
-        st.data["units"][pid][u].pop("amended", None)  # automatic scenario amendment runs once per unit; a reopen allows one more
-    st.save()
+    for u in targets:
+        st.set_unit(pid, u, "pending", drop=("amended",))  # automatic scenario amendment runs once per unit; a reopen allows one more
     st.set_phase(pid, "pending")
     _reset_later_phases(eng, pid)
     return {"phase": pid, "reopened": targets}
@@ -378,7 +385,7 @@ def e2e_prod_setup(ws: Workspace) -> dict:
     from .phases import p2e
     extend_tool_path()
     try:
-        return {"building_id": p2e.prod_setup(Engine(ws))}
+        return {"building_id": p2e.prod_setup(_engine(ws))}
     except Exception as exc:  # noqa: BLE001
         raise OpError(str(exc)) from exc
 
@@ -389,7 +396,7 @@ def e2e_run(ws: Workspace, group: str, system: str = "legacy-local") -> dict:
     from .env import LocalEnv, extend_tool_path
     from .phases import p2e
     extend_tool_path()
-    eng = Engine(ws)
+    eng = _engine(ws)
     try:
         env = LocalEnv(eng)
         if system == "legacy-prod":
@@ -418,7 +425,7 @@ def env(ws: Workspace, action: str = "status", target: bool = False) -> dict:
     from .env import EnvError, LocalEnv, extend_tool_path
     from .phases.p1b import load_dataset
     extend_tool_path()
-    eng = Engine(ws)
+    eng = _engine(ws)
     le = LocalEnv(eng)
     try:
         if action == "down":

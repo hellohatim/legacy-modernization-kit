@@ -83,7 +83,7 @@ def check_unit(eng: Engine, env: LocalEnv, groups: list[str], build_crit: str, p
                        "evidence": [{"ref": "check:build", "summary": truncate(compiler_errors(log, 3), 200)}],
                        "suggested_fix": "Fix the compiler errors (run the build yourself to confirm)."}]
     env.db.up()
-    with CHECK_LOCK:
+    with eng.backend.lock(CHECK_LOCK):
         fresh_db(eng, env)
         oracles = {g: fresh_oracle(eng, env, g) for g in groups if has_scenarios(eng, g)}
         try:

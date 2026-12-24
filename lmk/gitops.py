@@ -12,6 +12,7 @@ GITIGNORE = """# LMK workspace
 .lmk/run.pid
 .lmk/run.log
 .lmk/STOP
+.lmk/locks/
 .lmk/state/*.tmp
 .tmp-*
 __pycache__/
@@ -55,8 +56,8 @@ class WorkspaceGit:
         if not self.enabled:
             return None
         with self._lock:
-            self._git("add", "-A")
-            if not self._git("status", "--porcelain").stdout.strip():
+            self._git("add", "-A", "--", ".", ":(exclude).lmk/locks")  # also for workspaces whose .gitignore predates the locks
+            if not self._git("status", "--porcelain", "--", ".", ":(exclude).lmk/locks").stdout.strip():
                 return None
             self._git("commit", "-q", "-m", message)
             return self._git("rev-parse", "--short", "HEAD").stdout.strip()

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from .backend import WorkflowBackend, make_backend
 from .config import Config
 from .evidence import EvidenceResolver
 from .gitops import WorkspaceGit
@@ -73,22 +74,23 @@ class AgentResult:
 
 
 class Engine:
-    def __init__(self, ws: Workspace, cfg: Config | None = None, registry: dict[str, Adapter] | None = None):
+    def __init__(self, ws: Workspace, cfg: Config | None = None, registry: dict[str, Adapter] | None = None,
+                 backend: WorkflowBackend | None = None):
         self.ws = ws
         self.cfg = cfg or Config.load(ws.config_file)
-        self.state = State(ws)
+        self.backend = backend or make_backend(self.cfg, ws)
+        self.state = State(self.backend)
         self.engagement = self.cfg.get("engagement.name", "engagement")
-        self.ledger = Ledger(ws, self.engagement)
+        self.ledger = Ledger(self.backend, self.engagement)
         self.registry = registry or default_registry()
         self.git = WorkspaceGit(ws.root)
         self.resolver = EvidenceResolver(ws, self.cfg.get("discovery.max_evidence_range_lines", 80))
         self._active: dict[str, list[str]] = {}
         self._active_lock = threading.Lock()
-        self.stop_file = ws.lmk / "STOP"
 
     # ------------------------------------------------------------------ helpers
     def check_stop(self) -> None:
-        if self.stop_file.exists():
+        if self.backend.stop_requested():
             raise StopRequested("stop requested")
 
     def adapter_for(self, kind: str) -> tuple[str, Adapter]:
@@ -128,7 +130,7 @@ class Engine:
         last = AgentResult(ok=False, errors=["not run"])
         for attempt in range(1, retries + 2):
             self.check_stop()
-            if self.state.data["counters"].get("runs", 0) >= int(self.cfg.get("agent_runtime.max_agent_runs", 400)):
+            if self.state.counter("runs") >= int(self.cfg.get("agent_runtime.max_agent_runs", 400)):
                 self.ledger.emit("budget.exhausted", phase=spec.phase, unit=spec.unit, summary="max_agent_runs reached", needs_human=True)
                 raise BudgetExhausted("agent_runtime.max_agent_runs reached")
             run_n = self.state.next_id("runs")
@@ -231,10 +233,10 @@ class Engine:
                 problems = self._outputs_ok(spec)
                 if not problems:
                     manual.pop(key, None)
-                    self.state.save()
+                    self.state.set_unit(spec.phase, spec.unit, manual=manual)
                     self.ledger.emit("run.finished", status="finished", summary="manual output accepted", runtime=runtime, **ctx)
                     return AgentResult(True, [], rec["run_id"], "finished")
-                self._reprompt(spec, key, rec, problems, ctx, runtime)  # always raises WaitingManual
+                self._reprompt(spec, manual, rec, problems, ctx, runtime)  # always raises WaitingManual
             raise WaitingManual(rec["prompt"], outs)
         rel = self.ws.rel(prompt_path)
         manual[key] = {"run_id": run_id, "prompt": rel, "written_ns": time.time_ns()}
@@ -243,12 +245,12 @@ class Engine:
                          summary=f"manual step: run the prompt {rel} with any agent, then `lmk run` again", **ctx)
         raise WaitingManual(rel, [o for o in spec.outputs if not o.endswith("/")])
 
-    def _reprompt(self, spec, key, rec, problems, ctx, runtime):
+    def _reprompt(self, spec, manual, rec, problems, ctx, runtime):
         prompt = self.ws.root / rec["prompt"]
         prompt.write_text(prompt.read_text(encoding="utf-8") + "\n\n## Validation problems with your previous output - fix them\n"
                           + "\n".join(f"- {p}" for p in problems) + "\n", encoding="utf-8")
         rec["written_ns"] = time.time_ns()
-        self.state.save()
+        self.state.set_unit(spec.phase, spec.unit, manual=manual)
         self.ledger.emit("run.status", status="waiting_for_input", runtime=runtime, needs_human=True, refs=[rec["prompt"]],
                          summary="manual output failed validation: " + truncate("; ".join(problems), 160), **ctx)
         raise WaitingManual(rec["prompt"], [o for o in spec.outputs if not o.endswith("/")])

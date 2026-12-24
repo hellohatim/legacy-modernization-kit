@@ -270,7 +270,8 @@ tasks run (`WorkerDispatcher`, `ParityLab`).
 | Progress: phases, units, ID counters | `.lmk/state/state.json` | `phases`, `units` and `counters` tables |
 | Events | `.lmk/ledger.jsonl` | Append-only `events` table; `lmk watch` and the console follow it through `LISTEN/NOTIFY` |
 | Questions, answers, approvals | Files under `questions/` and `approvals/` | Tables, also committed to the workspace repo |
-| Locks | In-process locks | Postgres advisory locks |
+| Locks | Lock files under `.lmk/locks/`, held across processes (an `lmk answer` during a run cannot overwrite or be overwritten) | Postgres advisory locks |
+| Stop request, active run | `.lmk/STOP`, `.lmk/run.pid` | Columns on the engagement's lease row |
 | Job queue | None (tasks run as local processes) | `jobs` table; workers claim jobs with `SELECT ... FOR UPDATE SKIP LOCKED` |
 | Artifacts | Workspace git repo on disk | Workspace git repo on the client's git server |
 
