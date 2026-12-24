@@ -73,8 +73,8 @@ Yes, but the answer depends on the layer. There are three:
 
 | Layer | What it is | Runs in the background? |
 |---|---|---|
-| **Orchestrator** | Executes `pipeline.yaml`: schedules agents, runs critique loops, enforces gates | Always. A long-lived service (self-hosted, SaaS) or a detached process (`lmk run --detach`, local). It survives the user closing the terminal and resumes from `.lmk/state/` after a crash. |
-| **Worker** | A process or pod that calls the adapter for one agent task | Always. Started and stopped by the orchestrator. |
+| **Orchestrator** | Executes the phase graph: hands out tasks, runs critique loops, enforces gates | Always. A long-lived service per engagement with its state in Postgres (self-hosted, SaaS; [14 §11](14-hosting-and-deployment.md#11-orchestrator-state-and-tasks)) or a detached process with its state in `.lmk/state/` (`lmk run --detach`, local). It survives the user closing the terminal and resumes from that state after a crash. |
+| **Worker** | A process or pod that runs one task: an agent run through the adapter, or a check | Always. Started by the orchestrator's dispatcher: a git worktree locally, a Kubernetes Job when self-hosted. |
 | **Agent runtime** | The SDK's agent loop | **Local SDKs** (Copilot SDK, Claude Agent SDK, OpenAI Agents, Codex, Cursor local): the loop runs inside the worker process, so it is background because the worker is. **Cloud runtimes** (Cursor cloud agents, Copilot cloud agent): detached on vendor infrastructure by design; LMK starts a task, then streams or polls for status. |
 
 What the user never has to do: keep a chat open or watch an agent. Humans are only pulled in at the gates
@@ -97,7 +97,8 @@ repo for P7), so the orchestrator treats a finished run the same regardless of w
 ### 5.1 One event stream
 
 Adapters translate each runtime's events into one `RunEvent` (`schemas/run-event.schema.json`) and append it
-to `.lmk/ledger.jsonl`. The orchestrator adds its own events (phase and unit transitions, critique rounds,
+to the event log: `.lmk/ledger.jsonl` in local mode, the `events` table in Postgres in self-hosted and SaaS
+mode. The orchestrator adds its own events (phase and unit transitions, critique rounds,
 gates, questions, budget). Everything the user sees is a projection of this one log.
 
 ```text
@@ -116,7 +117,7 @@ boundary under a retention policy, because they can contain evidence and must re
 | `lmk logs <unit>` / `lmk show <id>` | All | Event timeline for a unit, with links to artifacts, findings and PRs; any artifact by id |
 | Docs-site dashboard (static, rebuilt from git) | All | Phase progress, feature inventory with status and parity score, critique summaries, question pack status |
 | Web console | Self-hosted, SaaS | Live version of the above, the SME portal, approval queue, budget controls. Every console action also has a CLI command ([17 §4](17-human-interfaces.md#4-action-map)) |
-| Temporal UI | Self-hosted, SaaS | Low-level workflow state, platform operators only |
+| Cluster and database tooling | Self-hosted | Pods, jobs and Postgres health, platform operators only (no engagement content) |
 | Pull requests and commits | All | Each feature and wave is a PR; the PR list is a coarse progress view anyone with repo access can follow |
 | Notifications (Slack, Teams, email) | All | Push only for events that need a person (below) |
 
@@ -153,7 +154,7 @@ and an ETA based on recent unit throughput.
 | Mode | Orchestrator background model | Progress surfaces |
 |---|---|---|
 | Local | `lmk run --detach` background process; state in `.lmk/state/` | Embedded CLI, docs-site, git |
-| Self-hosted | Temporal service plus workers in the client cluster | Web console and remote CLI (same Control API, internal ingress, client SSO), Temporal UI for platform operators, notifications |
+| Self-hosted | Orchestrator service per engagement with state in Postgres; workers as Kubernetes Jobs in the client cluster | Web console and remote CLI (same Control API, internal ingress, client SSO), notifications |
 | SaaS | Vendor-hosted orchestrator, runner in the client VPC | Hosted console and remote CLI (client content decrypted through the client codec), notifications |
 
 In SaaS mode the console and the CLI show statuses, counts and artifact pointers from the vendor side. Any

@@ -8,13 +8,16 @@ engagement:
 
 deployment:                        # docs/14-hosting-and-deployment.md
   mode: self-hosted                # local | self-hosted | saas
-  workflow_backend: temporal       # git-local (local) | temporal
+  workflow_backend: postgres       # git-local (local) | postgres (self-hosted, saas)
+  state_db: vault://lmk/orchestrator-postgres   # postgres backend only: orchestrator state, events, job queue
   worker_dispatcher: k8s-job       # local-worktree | k8s-job | runner-queue (saas)
-  graph_store: kuzu-embedded       # kuzu-embedded | neo4j
+  parity_lab: k8s-pod              # local | k8s-pod (database + legacy app as sidecars of each check pod)
+  workspace_repo: https://git.acme.internal/lmk/loan-origination-modernization.git   # self-hosted, saas
+  graph_store: kuzu-embedded       # sqlite-embedded | kuzu-embedded | neo4j
   vector_store: lancedb            # lancedb | sqlite-vec | none (optional)
   secret_resolver: vault           # env | vault
   model_endpoint: private-vpc      # vendor-api | private-vpc | corporate-gateway
-  worker_egress_allowlist: [model-endpoint, mcp-gateway, target-repo]
+  worker_egress_allowlist: [model-endpoint, mcp-gateway, workspace-repo, target-repo]
   saas:                            # used only when mode: saas
     payload_codec_kms_key: vault://lmk/kms/payload-codec
     p7_cloud_burst: false          # true only if llm_data_policy.code is allowed
@@ -23,7 +26,7 @@ deployment:                        # docs/14-hosting-and-deployment.md
     pin: 0.1.0
   control_api:                     # self-hosted and saas; console and remote CLI both use it (docs/17)
     url: https://lmk.acme.internal # self-hosted: internal ingress only, no public endpoint
-    auth: { kind: oidc, issuer: https://login.acme.com, cli_flow: device-code }
+    auth: { kind: oidc, issuer: https://login.acme.com, cli_flow: device-code }   # Entra ID, Okta or any OIDC IdP with device code
     service_token_scopes: [read, run]   # CI only; answer/provide/approve always need a named person
 
 access:                            # role -> client IdP groups (docs/17 §3); same RBAC in console and CLI

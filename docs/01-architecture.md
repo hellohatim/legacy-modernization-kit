@@ -107,8 +107,8 @@ flowchart LR
 
 | Component | Responsibility | Implementation notes |
 |---|---|---|
-| **Orchestrator** | Executes `workflow/pipeline.yaml` as a durable state machine; schedules agents; enforces gates; resumes after failure. | Temporal / LangGraph / lightweight custom engine. State checkpointed in `.lmk/state/` and git commits per phase. |
-| **Control API** | The only write path for people: answers, readiness items, approvals, run control, budgets. Enforces RBAC and audits every action. | Self-hosted and SaaS; in local mode the CLI calls the same operations in-process. OpenAPI-defined; each human action maps to a console route and a CLI command. See [17](17-human-interfaces.md). |
+| **Orchestrator** | Executes the phase graph as a durable state machine; hands out tasks (agent runs and checks); enforces gates; resumes after failure. | One custom engine in every mode. Local: state in `.lmk/state/` and `.lmk/ledger.jsonl`, artifacts committed to the workspace git repo. Self-hosted and SaaS: the same engine as a service, one per engagement, with state, events and the job queue in Postgres ([14 §11](14-hosting-and-deployment.md#11-orchestrator-state-and-tasks)). The phase graph is specified in `workflow/pipeline.yaml`; local mode currently encodes it in `lmk/pipeline.py`. |
+| **Control API** | The only write path for people: answers, readiness items, approvals, run control, budgets. Enforces RBAC and audits every action. | Self-hosted and SaaS. Every action is a function in the shared operations layer (`lmk.ops`); the API adds sign-in, RBAC and audit, and in local mode the CLI calls the same functions in-process. OpenAPI-defined; each human action maps to a console route and a CLI command. See [17](17-human-interfaces.md). |
 | **Web console + SME portal** | Progress, inbox, question cards, readiness forms, approval queue, budget controls. | Self-hosted (internal ingress, client SSO) and SaaS. Client of the Control API only. |
 | **`lmk` CLI** | Same actions as the console for every role (operators, SMEs, environment owners, approvers), plus local runs. | Embedded mode (local, over the workspace) or remote mode (Control API, OIDC device-code login). See [17](17-human-interfaces.md). |
 | **Agent runtime adapter** | Runs an agent role with a prompt, tools and a contract (inputs/outputs schema). | Adapters for Cursor SDK (local + cloud agents), Claude Agent SDK, OpenAI Agents, Codex, GitHub Copilot SDK (local) and Copilot cloud agent. VS Code Copilot is supported as an interactive client via MCP + custom agents. Selected per engagement or per phase in config. See [15](15-agent-runtimes-and-progress.md). |
@@ -165,7 +165,7 @@ One workspace repository per engagement (the target code may live inside it or i
 modernization-<app>/
 ├── kit.config.yaml
 ├── .lmk/
-│   ├── state/                 # orchestrator run state, phase checkpoints
+│   ├── state/                 # orchestrator run state (local mode; Postgres in self-hosted and SaaS)
 │   ├── ledger.jsonl           # append-only run/phase/critique event log (schemas/run-event.schema.json)
 │   ├── runs/                  # per-run transcripts (stay in the client boundary, retention-limited)
 │   └── cache/
@@ -235,5 +235,5 @@ Where the components run (local, self-hosted, SaaS split-plane) is described in
 - People act only through the Control API, whether from the console or the CLI: same RBAC (roles mapped to
   client IdP groups), the same audit record with actor and channel, separation of duties for release
   approvals, and no service token can answer questions or approve gates ([17](17-human-interfaces.md)).
-- In self-hosted mode the console and Control API sit behind the client's internal ingress and SSO only; the
-  Temporal UI is restricted to platform operators.
+- In self-hosted mode the console and Control API sit behind the client's internal ingress and SSO only;
+  platform operators manage the cluster and Postgres with their own tooling and have no engagement access.

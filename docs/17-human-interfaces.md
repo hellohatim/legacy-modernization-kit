@@ -36,8 +36,11 @@ flowchart LR
   API -- readiness secrets --> V
 ```
 
-- **The Control API is the only write path for people.** The console and the CLI never call Temporal,
-  Postgres, git or the vault directly, so they cannot drift apart or bypass a check.
+- **The Control API is the only write path for people.** The console and the remote CLI never call the
+  orchestrator, Postgres, git or the vault directly, so they cannot drift apart or bypass a check.
+- **One implementation per action.** Behind the API, every action is one function in the shared operations
+  layer (`lmk.ops`, [14 §7](14-hosting-and-deployment.md#7-one-codebase-five-seams)). In local mode the CLI calls
+  the same functions in-process, so an action behaves the same locally, from the remote CLI and from the console.
 - **Authorization lives in the API, not in the clients.** A user has the same permissions in the browser and
   in the terminal.
 - **Parity is enforced at build time.** Every API operation that represents a human action is tagged in the
@@ -50,7 +53,7 @@ flowchart LR
 
 | Mode | Used with | Backend | Identity |
 |---|---|---|---|
-| **Embedded** | `deployment.mode: local` | In-process `git-local` workflow backend over the workspace on disk | Git user (`user.name`, `user.email`) |
+| **Embedded** | `deployment.mode: local` | The operations layer in-process, over the `git-local` workflow backend (files in the workspace on disk); no server | Git user (`user.name`, `user.email`) |
 | **Remote** (client mode) | `self-hosted`, `saas` | Control API over HTTPS | Client SSO through the OIDC device-code flow; short-lived tokens kept in the OS keychain |
 
 The command set is identical in both modes. In remote mode the CLI never runs the orchestrator itself:
@@ -71,7 +74,7 @@ lmk inbox                                            # everything waiting on me:
 | **Environment owner** | Ops, test data team | Provide and verify readiness items ([12](12-test-readiness.md)) |
 | **Approver** (`release`, `architecture`, `budget`) | Release owner, architecture reviewer (`L2-supervised`), budget owner | Approve or reject the gates assigned to them; change the budget (budget approver only) |
 | **Delivery engineer** (LMK operator) | Delivery team | Run, pause and resume the workflow; resolve parked units and halted phases; send packs and manage deadlines; reassign questions |
-| **Platform operator** | Client platform team | Install and upgrade, Temporal UI, worker capacity. No engagement decisions, and outside the console/CLI contract (uses Helm, Terraform, `kubectl`) |
+| **Platform operator** | Client platform team | Install and upgrade, worker capacity, cluster and Postgres health. No engagement decisions, and outside the console/CLI contract (uses Helm, Terraform, `kubectl`) |
 
 Roles map to IdP groups in `kit.config.yaml → access`. A user can hold several roles. With
 `access.separation_of_duties: true` (default), the person who requested a release cannot approve it.
@@ -159,13 +162,19 @@ Approvals can require step-up authentication (fresh MFA) in both clients (`acces
 **Self-hosted.** The console, SME portal and Control API share one hostname (for example
 `lmk.acme.internal`) behind the client's private ingress. There is no public endpoint and nothing inbound
 from the vendor. Users reach it over the corporate network, VPN or the client's zero-trust proxy, and the
-CLI uses the same route. The Temporal UI is a separate, platform-operator-only endpoint. SMEs outside the
+CLI uses the same route. Platform operators have no separate engagement endpoint. SMEs outside the
 client network either get access through the zero-trust proxy or receive an exported pack file, which a
 delivery engineer imports with `lmk answer <file>`.
 
 **SaaS.** Statuses, counts and artifact pointers work from anywhere. Question text, evidence and other client
 content are decrypted through the codec server in the client VPC, so reading them, in the browser or the
 CLI, needs a network path to that codec ([14 §5](14-hosting-and-deployment.md#5-saas-split-plane)).
+
+**Identity providers.** Any OpenID Connect provider that supports the device authorization grant (used by
+`lmk login`) works; Microsoft Entra ID and Okta are supported targets. Roles come from group claims mapped in
+`access.roles`. Entra ID sends group object IDs rather than names, so the mapping accepts IDs as well as names;
+Okta needs a groups claim added to the application's tokens. For development and CI, a Keycloak container stands
+in for the client's IdP.
 
 **Machine access.** CI pipelines use scoped service tokens (`read`, `run`). Service tokens can never hold
 `answer`, `provide` or `approve` scopes; those actions always belong to a named person.

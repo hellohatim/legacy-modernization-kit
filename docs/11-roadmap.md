@@ -15,11 +15,15 @@ Build the kit in increments, each usable on its own and validated against the be
 | **M8 Operate** | Incident triage, repro-vs-legacy, spec deltas (OpenSpec adapter), drift detection | MTTR on injected defects |
 | **M9 Self-improvement** | Telemetry aggregation, curator agent, benchmark gating, skill promotion, seeded-defect benchmarks for critics | Kit score trend across releases; critic recall/precision |
 | **M10 Breadth** | More tech packs (COBOL, .NET, Oracle Forms, PHP), more stacks, Kiro/BMAD adapters, cloud-agent parallelism | Benchmark coverage |
-| **M11 Hosted control plane** | Control API (OpenAPI, RBAC, audit), web console + SME portal, CLI remote mode with OIDC device-code login, Helm chart + Terraform module, worker image per runtime ([14](14-hosting-and-deployment.md), [17](17-human-interfaces.md)) | Console/CLI parity check green in CI; clean self-hosted install in an empty account; an SME, an approver and an operator complete a pack, a release approval and a parked-unit resume using only the CLI |
+| **M11a Engine seams** | Operations layer (`lmk.ops`) shared by every client; `WorkflowBackend` with the `git-local` implementation; task model and `WorkerDispatcher` with `local-worktree` (each task in its own git worktree, allowed paths merged back); `ParityLab` with the `local` implementation ([14 §7](14-hosting-and-deployment.md#7-one-codebase-five-seams), [§11](14-hosting-and-deployment.md#11-orchestrator-state-and-tasks)) | Test suite green; existing local workspaces resume unchanged; every operation has a CLI command |
+| **M11b Shared server** | `postgres` workflow backend (state, events, job queue, advisory locks); orchestrator service with a per-engagement lease; workspace repo on the client's git server; Control API (OpenAPI, OIDC sign-in, RBAC, audit) over the operations layer; CLI remote mode (`lmk login`, `lmk context use`); `lmk inbox`, `show`, `approve`/`reject`; `lmk migrate` from a local engagement | The test suite passes on both backends; two people on different machines drive one engagement; a local engagement migrates and resumes on the server |
+| **M11c Kubernetes workers** | Worker entrypoint, `k8s-job` dispatcher, base and per-stack worker images, `k8s-pod` parity lab (database and legacy sidecars, legacy image per pinned commit), headless runtime credentials, egress network policies | P1–P8 run on the cluster for the fixture app and one real engagement |
+| **M11d Console and packaging** | Web console + SME portal, Helm chart + Terraform module, `vault://` secrets, notifications, the rest of the [17](17-human-interfaces.md) action map | Console/CLI parity check green in CI; clean self-hosted install in an empty account; an SME, an approver and an operator complete a pack, a release approval and a parked-unit resume using only the CLI |
 
-> **Status:** a first vertical slice of M1–M3 runs today as [local mode](16-local-mode.md): git-local state machine, CLI adapters for
-> Copilot/Codex/Claude, P0 intake, P1 discovery (Next.js/Prisma harvester, feature inventory, per-feature as-is specs), P4 question pack,
-> and critique loops on each. Remaining M1–M3 items (other stacks, UI crawl, runtime/ticket sources, Excel packs) are open.
+> **Status:** [local mode](16-local-mode.md) runs a full slice of the pipeline today for a configured part of a TypeScript/Next.js/Prisma
+> app: P0 intake, P1 discovery, P1b readiness, P2 characterization, P2e browser flows, P3 design, P4 question pack, P5 plan, P6–P7
+> parity-driven builds, P8 parity, P9 release-readiness report and P11 retrospective, with critique loops, driving the Copilot, Codex and
+> Claude CLIs. Open: other tech packs and evidence sources, golden scenarios that change data, Excel packs, P10, real releases, and M11.
 
 ## Open decisions for the kit owner
 
@@ -28,9 +32,9 @@ These are the choices this design leaves open; the design works with any option.
 1. **Agent runtime** — Cursor SDK (local + cloud agents for parallel feature builds) vs Claude Agent SDK vs
    GitHub Copilot SDK vs multi-runtime from day one. The adapter contract, per-phase overrides and the
    background/progress model are in [15](15-agent-runtimes-and-progress.md).
-2. **Orchestrator engine** — Temporal (durable, heavier) vs LangGraph vs a custom state machine on git.
-   Proposed in [14](14-hosting-and-deployment.md): custom git state machine for local mode, Temporal for
-   self-hosted and SaaS, behind a `WorkflowBackend` interface.
+2. **Orchestrator engine** — *decided:* one custom engine with two `WorkflowBackend` implementations, files
+   in the workspace for local mode and Postgres for self-hosted and SaaS. Temporal and LangGraph were
+   considered; the reasons are in [14 §11.4](14-hosting-and-deployment.md#114-why-postgres-and-not-temporal).
 3. **Graph store** — Neo4j vs embedded (Kùzu/SQLite) for zero-infra local runs. Proposed: embedded Kùzu by
    default, Neo4j only for very large estates; the vector index is optional (embedded LanceDB/sqlite-vec).
 4. **First legacy tech pack** — which legacy platform is the first target engagement?
@@ -38,3 +42,5 @@ These are the choices this design leaves open; the design works with any option.
 6. **Packaging** — CLI + MCP server + Cursor/Claude plugin bundle (skills, agents, commands). The CLI is
    also the human client for every role in self-hosted and SaaS mode, so it needs standalone binaries for
    SMEs and approvers ([17 §7](17-human-interfaces.md#7-distribution)).
+7. **Workspace repo hosting** — which git server holds engagement workspace repos in self-hosted mode
+   (GitHub Enterprise, GitLab, Azure DevOps, Gitea). Needed for M11b.

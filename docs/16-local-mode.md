@@ -82,6 +82,11 @@ critique/<phase>/<unit>/   findings, critic reviews, fix notes    .lmk/         
 
 The workspace is a git repository; each finished unit is a commit, so `git log` is the audit trail and `git diff` shows what a critique round changed.
 
+Local mode needs no server or database for its own state: progress is in `.lmk/state/state.json` and events in `.lmk/ledger.jsonl`
+(`deployment.workflow_backend: git-local`). Self-hosted engagements keep the same state in Postgres instead
+([14 §11](14-hosting-and-deployment.md#11-orchestrator-state-and-tasks)); a planned `lmk migrate` moves a local engagement there.
+The PostgreSQL container started in P1b is unrelated: it holds synthetic test data for the legacy and target apps.
+
 ## 5. Operating it
 
 | Command | Purpose |

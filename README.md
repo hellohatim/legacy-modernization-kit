@@ -46,7 +46,7 @@ parity** — with the smallest possible amount of human (SME) time.
 | 13 | [Critique Loops](docs/13-critique-loops.md) | Independent critic + fix rounds per phase before its gate; stop rules, disputes, escalation |
 | 14 | [Hosting & Deployment](docs/14-hosting-and-deployment.md) | Kit vs engagement control planes; local, self-hosted and SaaS (split-plane) modes; storage and model endpoint choices |
 | 15 | [Agent Runtimes & Progress](docs/15-agent-runtimes-and-progress.md) | Runtime adapters (Cursor, Claude, OpenAI, Codex, Copilot), background execution, how users follow the workflow |
-| 16 | [Local Mode](docs/16-local-mode.md) | **Runnable today**: the `lmk` CLI driving Copilot/Codex/Claude CLIs through intake, discovery and the question pack, with critique loops |
+| 16 | [Local Mode](docs/16-local-mode.md) | **Runnable today**: the `lmk` CLI driving Copilot/Codex/Claude CLIs from intake and discovery through characterization, browser flows, design, build and parity for a slice of the app, with critique loops |
 | 17 | [Human Interfaces](docs/17-human-interfaces.md) | Web console and `lmk` CLI parity for operators, SMEs, environment owners and approvers; roles, sign-in, exposure, audit |
 
 ## Scaffold
@@ -70,8 +70,11 @@ lmk doctor --smoke                           # checks git + Copilot/Codex/Claude
 lmk run --until P1 --detach && lmk watch     # intake + discovery with critique loops, background, live progress
 ```
 
-Today this covers P0 intake, P1 discovery (TypeScript/Next.js/Prisma harvester) and the P4 question pack, with critique
-loops on each. Details, safety model and limits: [16](docs/16-local-mode.md). The rest of the pipeline below is the target design.
+Today this covers P0–P9 and P11 for a configured slice of a TypeScript/Next.js/Prisma app, with critique loops: discovery,
+golden scenarios and browser flows recorded against legacy, design, the question pack, parity-driven builds and a final parity
+report. P9 writes a go/no-go report instead of deploying, and P10 is not built yet. Details, safety model and limits:
+[16](docs/16-local-mode.md). Self-hosted and SaaS mode (Control API, web console, Kubernetes workers) are design only; see the
+[roadmap](docs/11-roadmap.md). The commands below are the target design.
 
 ## Quick start (target CLI experience)
 
