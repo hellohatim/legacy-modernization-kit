@@ -18,6 +18,7 @@ __pycache__/
 .lmk/env/
 env/
 target/*/target/
+parity/results/screenshots/
 """
 
 _BASE = ["-c", "user.name=lmk", "-c", "user.email=lmk@localhost", "-c", "commit.gpgsign=false",

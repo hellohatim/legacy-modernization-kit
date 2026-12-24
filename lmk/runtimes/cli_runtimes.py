@@ -6,6 +6,9 @@ success (it validates the files the agent wrote), so a parser miss only reduces 
 """
 from __future__ import annotations
 
+import os
+import tomllib
+from pathlib import Path
 from typing import Any
 
 from ..util import truncate
@@ -61,6 +64,9 @@ class CopilotAdapter(CliAdapter):
             content = data.get("content")
             if isinstance(content, str) and content.strip():
                 return [{"type": "run.message", "summary": truncate(content, 200)}]
+        if t == "session.error":
+            return [{"type": "run.status", "provider_error": True,
+                     "summary": truncate(f"{data.get('errorType') or 'error'}: {data.get('message') or ''}", 200)}]
         return []
 
     def final_usage(self, obj: dict) -> dict | None:
@@ -70,6 +76,22 @@ class CopilotAdapter(CliAdapter):
         usage = {"premium_requests": u.get("premiumRequests"), "api_duration_ms": u.get("totalApiDurationMs")}
         err = None if obj.get("exitCode", 0) == 0 else f"copilot exit code {obj.get('exitCode')}"
         return {"usage": {k: v for k, v in usage.items() if v is not None}, "cost_usd": None, "error": err}
+
+
+# The sandbox (no network, writes only in the workspace) covers shell commands, but MCP servers, connector apps, plugins and the
+# web tool run outside it - kit agents get none of them.
+CODEX_LOCKDOWN = ["features.apps=false", "features.plugins=false", 'web_search="disabled"', "tools.web_search=false",
+                  "features.image_generation=false"]
+
+
+def codex_mcp_servers() -> list[str]:
+    """MCP servers configured in the user's Codex config (each is disabled for kit runs)."""
+    cfg = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
+    try:
+        servers = tomllib.loads(cfg.read_text(encoding="utf-8")).get("mcp_servers") or {}
+    except (OSError, ValueError):
+        return []
+    return [n for n in servers if isinstance(n, str) and n.replace("_", "").replace("-", "").isalnum()]
 
 
 class CodexAdapter(CliAdapter):
@@ -83,6 +105,8 @@ class CodexAdapter(CliAdapter):
         cmd = [exe, "exec", "--cd", str(req.cwd), "--sandbox", "workspace-write", "--skip-git-repo-check",
                "--ephemeral", "--color", "never", "--json", "-c", 'approval_policy="never"',
                "-o", str(last)]
+        for override in CODEX_LOCKDOWN + [f"mcp_servers.{n}.enabled=false" for n in codex_mcp_servers()]:
+            cmd += ["-c", override]
         if req.model:
             cmd += ["-m", req.model]
         if req.effort:

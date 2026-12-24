@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from ..engine import Engine
+from ..e2e import load_flows
 from ..parity import load_scenarios
 from ..util import now_iso, read_yaml, write_yaml
 from .common import P5, slice_groups
@@ -27,12 +28,15 @@ def run(eng: Engine) -> None:
     order = [pilot] + [g for g in groups if g != pilot]
     units = []
     for i, g in enumerate(order):
+        n_sc, n_fl = len(load_scenarios(eng.ws.root, g)), len(load_flows(eng.ws.root, g))
+        acceptance = ["target builds"]
+        acceptance += [f"all {n_sc} scenarios of `{g}` match the legacy oracle"] if n_sc else []
+        acceptance += [f"all {n_fl} end-to-end flows of `{g}` pass against the target"] if n_fl else []
         units.append({"id": f"WU-{i + 1:02d}-{g}", "group": g, "phase": "P6-foundation" if g == pilot else "P7-build",
                       "kind": "foundation+pilot" if g == pilot else "endpoint-group",
-                      "entry_points": [e["id"] for e in groups[g]], "scenarios": len(load_scenarios(eng.ws.root, g)),
+                      "entry_points": [e["id"] for e in groups[g]], "scenarios": n_sc, "flows": n_fl,
                       "depends_on": [] if g == pilot else [f"WU-01-{pilot}"],
-                      "acceptance": ["target builds", f"all {len(load_scenarios(eng.ws.root, g))} scenarios of `{g}` match the legacy oracle",
-                                     "independent review (B3/B4) passes"]})
+                      "acceptance": acceptance + ["independent review (B3/B4) passes"]})
     covered = {ep for u in units for ep in u["entry_points"]}
     all_eps = {e["id"] for eps in groups.values() for e in eps}
     if covered != all_eps:

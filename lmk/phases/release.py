@@ -8,7 +8,9 @@ from ..engine import Engine
 from ..env import LocalEnv
 from ..parity import SENSITIVE_FIELD, compare, load_scenarios
 from ..util import atomic_write_text, now_iso, read_json, read_yaml, write_json
-from .build import replay
+from ..e2e import describe_failure, load_flows, run_flows
+from .build import has_scenarios, replay
+from .p2e import fresh_db, legacy_systems, local_system, prod_eligible
 from .common import P6, P7, P8, P9, P11, slice_groups
 from .p2 import ensure_legacy, oracle_file, record_oracle
 
@@ -38,9 +40,11 @@ def _mutate(node, path=""):
 
 def run_p8(eng: Engine) -> None:
     env = LocalEnv(eng)
-    groups = slice_groups(eng)
+    all_groups = slice_groups(eng)
+    groups = [g for g in all_groups if has_scenarios(eng, g)]
     ensure_legacy(eng, env)
     rows, all_failed, mutation = [], [], Counter()
+    fresh_db(eng, env)
     for g in groups:  # record legacy now, so both systems are compared at the same moment
         eng.unit_started(P8, g)
         oracle, _ = record_oracle(eng, env, g, runs=1)
@@ -52,6 +56,8 @@ def run_p8(eng: Engine) -> None:
         raise RuntimeError("the target does not build; finish P6/P7 first")
     target.start()
     try:
+        flow_rows, flow_failed = final_flows(eng, env, list(all_groups))
+        fresh_db(eng, env)
         for g in groups:
             oracle = read_json(eng.ws.root / oracle_file(g), {})
             results, passed = replay(eng, env, g, oracle)
@@ -86,11 +92,56 @@ def run_p8(eng: Engine) -> None:
         for g, r in all_failed:
             lines.append(f"- `{r['id']}` ({g}) {r['request'].get('method', 'GET')} `{r['request']['path']}` as `{r['request'].get('auth', 'none')}`: "
                          + "; ".join(r["diffs"][:3]))
+    if flow_rows:
+        f_total = sum(r["total"] for r in flow_rows)
+        f_target = sum(r["target"] for r in flow_rows)
+        lines += ["", "## End-to-end flows (browser journeys)", "",
+                  f"**{f_target}/{f_total} flows pass against the target.** Only flows that pass on the local legacy copy in this run are an "
+                  "oracle for the target; the production column shows owner flows that stay inside the test building.", "",
+                  "| Group | Flows written | Pass on legacy (local) | Legacy (production) | Target |", "|---|---|---|---|---|"]
+        lines += [f"| {r['group']} | {r['written']} | {r['legacy-local']} | {r['legacy-prod']} | {r['target']}/{r['total']} |" for r in flow_rows]
+        unvalidated = sum(r["written"] - r["total"] for r in flow_rows)
+        if unvalidated:
+            lines += ["", f"{unvalidated} written flow(s) fail on legacy itself and are not counted (see `parity/results/final-flows-*.json`)."]
+        if flow_failed:
+            lines += ["", "### Failing flows", ""] + [f"- {x}" for x in flow_failed[:60]]
     atomic_write_text(eng.ws.root / "reports" / "parity.md", "\n".join(lines) + "\n")
-    eng.state.set_unit(P8, "summary", "done", passed=passed, total=total, mutation=dict(mutation))
-    if all_failed:
+    eng.state.set_unit(P8, "summary", "done", passed=passed, total=total, mutation=dict(mutation),
+                       flows_total=sum(r["total"] for r in flow_rows), flows_target=sum(r["target"] for r in flow_rows))
+    if all_failed or flow_failed:
         eng.ledger.emit("decision", phase=P8, needs_human=True, summary=f"{len(all_failed)} scenario(s) still differ from legacy - see reports/parity.md")
     eng.checkpoint("P8 parity: final replay and report")
+
+
+def final_flows(eng: Engine, env: LocalEnv, groups: list[str]) -> tuple[list[dict], list[str]]:
+    """Every group's flows once on each legacy system and on the (running) target. Returns (rows, failure descriptions)."""
+    rows, failed = [], []
+    systems = legacy_systems(eng, env)
+    prod = systems.get("legacy-prod")
+    target = local_system(eng, env, "target", env.target().base_url)
+    for g in groups:
+        flows = load_flows(eng.ws.root, g)
+        if not flows:
+            continue
+        by_id = {f["id"]: f for f in flows}
+        shots = eng.ws.root / "parity" / "results" / "screenshots" / f"final-{g}"
+        fresh_db(eng, env)
+        local = run_flows(systems["legacy-local"], flows, eng.ws.root, shots / "legacy-local")
+        eligible = [f for f in flows if prod_eligible(f, prod)]
+        on_prod = run_flows(prod, eligible, eng.ws.root, shots / "legacy-prod") if eligible else []
+        fresh_db(eng, env)
+        oracle = [by_id[r["id"]] for r in local if r["ok"]]  # a flow legacy fails is no evidence either way
+        on_target = run_flows(target, oracle, eng.ws.root, shots / "target")
+        for r in on_target:
+            if r["ok"] is False:
+                failed.append(describe_failure(r, by_id[r["id"]]))
+        ok = lambda rs: sum(1 for r in rs if r["ok"])  # noqa: E731
+        rows.append({"group": g, "total": len(oracle), "written": len(flows), "legacy-local": ok(local),
+                     "legacy-prod": f"{ok(on_prod)}/{len(eligible)}" if prod else
+                     ("not run (no production session provided)" if eng.cfg.get("e2e.production.url") else "not configured"), "target": ok(on_target)})
+        write_json(eng.ws.root / f"parity/results/final-flows-{g}.json",
+                   {"group": g, "runs": [{k: v for k, v in r.items() if k != "excerpt"} for r in local + on_prod + on_target]})
+    return rows, failed
 
 
 def open_findings(eng: Engine) -> list[dict]:
@@ -115,11 +166,13 @@ def run_p9(eng: Engine) -> None:
     target_blockers = [f for f in findings if f.get("severity") == "blocker" and f.get("phase") in (P6, P7)]
     parity_ok = p8.get("total") and p8.get("passed") == p8.get("total")
     checks = [("Target builds", bool(built)), ("Target tests pass", bool(tested)),
-              (f"Parity {p8.get('passed', 0)}/{p8.get('total', 0)} scenarios identical", bool(parity_ok)),
+              (f"Parity {p8.get('passed', 0)}/{p8.get('total', 0)} scenarios identical", bool(parity_ok) or not p8.get("total")),
+              (f"End-to-end flows {p8.get('flows_target', 0)}/{p8.get('flows_total', 0)} pass against the target",
+               p8.get("flows_target", 0) == p8.get("flows_total", 0)),
               (f"No open blocker findings against the target code ({len(target_blockers)} open)", not target_blockers),
               (f"No open blocker/major critique findings in any phase ({len(findings)} open)", not findings),
               (f"No unanswered blocking SME questions ({len(blocking_q)} open, defaults assumed)", not blocking_q)]
-    go = all(ok for _, ok in checks[:4])
+    go = all(ok for _, ok in checks[:5])
     lines = ["# Release readiness (local proof of concept)", "", f"Generated {now_iso()}.", "",
              "Local mode does not deploy. In a real engagement P9 adds shadow traffic, a rollback rehearsal and a runbook (rubric RL1-RL3).", "",
              "| Check | Result |", "|---|---|"]
@@ -127,7 +180,7 @@ def run_p9(eng: Engine) -> None:
     if go:
         verdict = "GO for a shadow deployment" + (" - with the open items below accepted as known risks." if findings or blocking_q else "")
     else:
-        verdict = "NO-GO - fix: " + "; ".join(name for name, ok in checks[:4] if not ok)
+        verdict = "NO-GO - fix: " + "; ".join(name for name, ok in checks[:5] if not ok)
     lines += ["", f"**Recommendation: {verdict}**", ""]
     if blocking_q or pending:
         lines += ["## SME questions answered by default (confirm before production)", ""]

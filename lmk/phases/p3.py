@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 
 from ..critique import CritiqueLoop
 from ..engine import AgentSpec, Engine
@@ -19,7 +20,8 @@ def env_contract(eng: Engine) -> str:
     env = ", ".join(f"`{k}`" for k in (t.get("env") or {}))
     return (f"the kit runs `{' '.join(t.get('build', ['cargo', 'build']))}` in `{t.get('dir')}`, then starts `{' '.join(t.get('run', []))}` "
             f"from that directory with environment variables {env} set (PORT is the port to listen on, on 127.0.0.1), waits until "
-            f"`{t.get('health', '/')}` answers, and sends the golden scenarios to it. The server must not need any other configuration.")
+            f"`{t.get('health', '/')}` answers, and sends the golden scenarios to it. The server must not need any other configuration."
+            + (f" {t['contract_notes'].strip()}" if t.get("contract_notes") else ""))
 
 
 def entities_of(eps: list[dict]) -> list[str]:
@@ -82,13 +84,20 @@ def run(eng: Engine) -> None:
     if eng.state.unit(P3, "design").get("status") == "done":
         return
     eng.unit_started(P3, "design")
+    previous = ((read_yaml(eng.ws.root / MAPPING, {}) or {}).get("target") or {}).get("name")
+    if previous and previous != t.get("name"):  # a new target: keep the old design for reference, design afresh
+        archive = eng.ws.root / "design-archive" / str(previous)
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(archive, ignore_errors=True)
+        shutil.move(str(eng.ws.root / "design"), str(archive))
     v = lambda: validate(eng, eps)  # noqa: E731
     if v():
         res = eng.run_agent(AgentSpec(role="solution-architect", kind="producer", phase=P3, unit="design", outputs=[ARCH, MAPPING, ADR_DIR],
                                       required=[ARCH, MAPPING], validate=v,
                                       prompt=design_task(t.get("stack", "unspecified"), t.get("name", "target"), endpoint_lines(eps),
                                                          entities_of(eps), [f"model/features/{f['id']}.yaml" for f in feats],
-                                                         ARCH, MAPPING, ADR_DIR, env_contract(eng))))
+                                                         ARCH, MAPPING, ADR_DIR, env_contract(eng),
+                                                         has_ui=any(e["kind"] in ("ui_route", "server_action") for e in eps))))
         if not res.ok:
             raise RuntimeError("solution architect failed: " + "; ".join(res.errors)[:300])
     loop = CritiqueLoop(eng, P3, "P3-design", "design", [ARCH, MAPPING, ADR_DIR], "solution-architect", ["A1", "A2", "A3", "A5", "A7"],

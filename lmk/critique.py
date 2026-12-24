@@ -73,7 +73,7 @@ class CritiqueLoop:
         if existing:
             if existing["status"] == "dispute-upheld" and raised_by.startswith("check:"):
                 return existing  # the critic accepted that this check does not apply here; it stays closed while the check repeats it
-            if existing["status"] in CLOSED or existing["status"] == "fixed":
+            if existing["status"] in CLOSED or existing["status"] in ("fixed", "escalated"):  # escalated: a reopened unit re-checks
                 existing.update(status="open", round=round_no, reappeared=True, statement=raw["statement"], evidence=evidence,
                                 suggested_fix=raw.get("suggested_fix", existing.get("suggested_fix", "")))
                 self.eng.ledger.emit("critique.finding", phase=self.phase, unit=self.unit, round=round_no, refs=[existing["id"]],

@@ -343,6 +343,71 @@ Plaintext tokens are fake and local-only, so writing them here is fine. Make eve
 
 
 # --------------------------------------------------------------------------------------------- P2: characterization
+def flows_task(group: str, entry_points: str, features: list[str], flow_out: str, roles: str, prod_note: str, files: list[str]) -> str:
+    return f"""\
+Write the **end-to-end flows** for group `{group}`: browser journeys a real user performs, with assertions on what the app shows
+afterwards. The kit replays every flow against the running legacy application (it must pass there), and later requires the
+rebuilt application to pass the very same flows. Your flows are the definition of "the app works the same" for pages and forms.
+
+### Entry points to cover (pages and server actions)
+{entry_points}
+
+### Inputs
+- The pages, components and server actions in the snapshot: read the forms for the exact visible labels, button texts, headings
+  and messages - flows can only use what a user sees.
+- Feature specs: {", ".join(f"`{f}`" for f in features) or "none"} (cite BR-* rule ids a flow verifies in `rules`).
+- Signed-in roles available: {roles}
+- Files you may upload (under `parity/files/`): {", ".join(files) or "none"}.
+{prod_note}
+
+### What to cover
+- Every page in the list is opened by at least one flow and every server action is triggered by at least one flow (list them in
+  `covers`). Create, edit, and the follow-on effects (a payment changes the invoice balance, ending a lease frees the room, ...).
+- Validation errors users can hit (required fields, invalid amounts) and what the page then shows.
+- Role differences that are visible (a tenant sees the portal, not the admin pages).
+- Entry points a browser cannot exercise (for example webhooks, or actions needing an external service) go under `not_testable`
+  with a one-line reason.
+
+### Rules
+- A flow creates the data it asserts on. Put `{{{{run}}}}` into every name you type (for example `Room LMK-{{{{run}}}}`) - it becomes a
+  unique suffix per run, so flows also work on a database that already contains other records. Never rely on records you did not
+  create, except the signed-in user's building and the fixture data listed for that role.
+- Steps (one key each): `goto: /path`, `fill: {{label: "...", value: "..."}}`, `select: {{label: "...", option: "visible option text"}}`,
+  `check`/`uncheck: {{label: "..."}}`, `click: {{role: button, name: "..."}}` (or `{{role: link, name: ...}}`, `{{text: ...}}`),
+  `upload: {{label: "...", file: "<name in parity/files>"}}`, `save_url: var` (store the current path; use later as `{{{{var}}}}`),
+  `expect_url: /rooms/*`, `expect_text: "..."`, `expect_no_text: "..."`, `expect_visible: {{role: ..., name: ...}}`,
+  `expect_hidden: {{...}}`, `expect_field: {{label: "...", value: "..."}}`. Locators: `role`+`name`, `label`, `text`, `placeholder`,
+  optional `within: "<heading of the section/card, or text of the list item/row>"` (scopes the locator to that part of the page, e.g.
+  the "Add a building" card or the row of one building) and `exact: true`. No CSS selectors, no test ids. `label` only works when the
+  `<label>` is associated with the field (wraps it or `htmlFor`); otherwise use `placeholder` or `role: textbox` + its accessible name.
+  When a flow fails, the full accessibility tree of the page at failure is saved and cited in the finding - read it.
+- Every flow ends with assertions that prove the business outcome (amounts, statuses, counts shown), not just that a page loaded.
+- Confirmation dialogs are accepted automatically.
+
+### Output format (`{flow_out}`) - illustration only, no fences in the file
+```
+group: {group}
+flows:
+  - id: FLOW-{group}-1
+    title: "An admin adds a room and sees it listed with its rent"
+    role: owner
+    covers: ["EP-...:page:/rooms/new", "EP-...:action:src/lib/actions/rooms.ts:saveRoom"]
+    rules: [BR-example-1]
+    steps:
+      - goto: /rooms/new
+      - fill: {{label: "Room number / name", value: "LMK-{{{{run}}}}"}}
+      - fill: {{label: "Monthly rent", value: "4321"}}
+      - click: {{role: button, name: "Add room"}}
+      - expect_url: /rooms/*
+      - goto: /rooms
+      - expect_text: "4,321"
+not_testable:
+  - entry_point: "EP-...:api:POST:/api/whatsapp/webhook"
+    reason: "Called by WhatsApp's servers, not by a user in a browser"
+```
+"""
+
+
 def scenario_amendment_task(group: str, endpoints: str, scenario_file: str, findings: list[dict], today: str) -> str:
     gaps = "\n".join(f"- {f['id']} [{f['severity']}] {f['statement']}" for f in findings)
     return f"""\
@@ -419,12 +484,20 @@ scenarios:
 
 # --------------------------------------------------------------------------------------------- P3: design
 def design_task(stack: str, target_name: str, endpoints: str, entities: list[str], features: list[str], arch_out: str, mapping_out: str,
-                adr_dir: str, env_contract: str) -> str:
+                adr_dir: str, env_contract: str, has_ui: bool = False) -> str:
+    ui = """
+The in-scope part includes **pages and server actions**: the rebuilt UI must offer the same pages at the same paths, the same
+forms with the same visible labels, button texts, headings, validation and confirmation messages, and the same navigation,
+because the end-to-end flows in `parity/flows/` locate elements by role, label and text and are replayed against it. Design the
+page/component structure, how forms submit (server functions or form posts), and how server-side validation messages reach the
+page. Map each page and server action like an endpoint (`method: PAGE` / `method: ACTION`).
+""" if has_ui else ""
     return f"""\
 Design the **target implementation** `{target_name}` that replaces the in-scope part of the legacy application.
 Target stack: **{stack}**. This is a behaviour-preserving rebuild: external behaviour (paths, status codes, headers, JSON bodies,
-error messages, authorization and scoping) must stay identical, verified mechanically by golden scenarios in `parity/scenarios/`.
-
+error messages, authorization and scoping) must stay identical, verified mechanically by golden scenarios in `parity/scenarios/`
+and end-to-end flows in `parity/flows/`.
+{ui}
 ### Inputs
 - In-scope endpoints:
 {endpoints}
@@ -462,17 +535,30 @@ entities:
 
 
 # --------------------------------------------------------------------------------------------- P6/P7: builders
-def builder_task(target_dir: str, group: str, endpoints: str, scenario_file: str, oracle_file: str, features: list[str],
-                 foundation: bool, build_cmd: str, env_contract: str) -> str:
+def builder_task(target_dir: str, group: str, endpoints: str, scenario_file: str | None, oracle_file: str, features: list[str],
+                 foundation: bool, build_cmd: str, env_contract: str, flows_file: str | None = None, prior_code: str | None = None) -> str:
     first = """\
 This is the **foundation** unit: create the project from scratch - manifest, entry point, configuration, database pool, the error
-envelope, JSON/money/date helpers, the full authentication and authorization pipeline (every token outcome), and routing - and
-implement the pilot endpoint group below on top of it. Later units add the remaining endpoint groups using your structure, so keep
-it modular (one module per resource) and follow `design/architecture.md` and `design/mapping.yaml`.
+envelope, JSON/money/date helpers, the full authentication and authorization pipeline (every token and session outcome), routing,
+and for pages the layout and navigation shell - and implement the pilot group below on top of it. Later units add the remaining
+groups using your structure, so keep it modular (one module per resource) and follow `design/architecture.md` and
+`design/mapping.yaml`.
 """ if foundation else f"""\
 The project already exists (foundation and earlier groups). Add endpoint group `{group}` following the existing structure,
 `design/architecture.md` and `design/mapping.yaml`. Do not rewrite unrelated modules; shared helpers may be extended carefully.
 """
+    scenario_dod = f"""\
+- Every scenario in `{scenario_file}` replayed against your server returns exactly what legacy returned, as recorded in
+  `{oracle_file}` (status, kept headers `content-type`/`cache-control`/`www-authenticate`/`retry-after`, and the JSON body including
+  key names, key order is irrelevant, number vs string types, money formatting, null vs missing, list order and error messages).
+  Read the oracle file: it is the exact target. Also re-read the legacy code in the snapshot for behaviour the scenarios imply.
+""" if scenario_file else ""
+    flow_dod = f"""\
+- Every end-to-end flow in `{flows_file}` passes against your server in a headless browser: same paths, same visible labels,
+  button texts, headings and messages as the legacy pages (read the legacy page and form components), the same outcomes after
+  each action. The kit signs flows in with the session cookie described in the runtime contract.
+""" if flows_file else ""
+    prior = f"\nAn earlier API-only rebuild exists in `{prior_code}` (its `/api/v1` handlers match legacy exactly); reuse its modules.\n" if prior_code else ""
     return f"""\
 Implement part of the target application in `{target_dir}`.
 
@@ -482,12 +568,8 @@ Implement part of the target application in `{target_dir}`.
 
 ### Definition of done (checked mechanically by the kit after you finish)
 1. `{build_cmd}` succeeds in `{target_dir}`.
-2. Every scenario in `{scenario_file}` replayed against your server returns exactly what legacy returned, as recorded in
-   `{oracle_file}` (status, kept headers `content-type`/`cache-control`/`www-authenticate`/`retry-after`, and the JSON body including
-   key names, key order is irrelevant, number vs string types, money formatting, null vs missing, list order and error messages).
-   Read the oracle file: it is the exact target. Also re-read the legacy code in the snapshot for behaviour the scenarios imply.
-3. Runtime contract: {env_contract}
-
+{scenario_dod}{flow_dod}- Runtime contract: {env_contract}
+{prior}
 ### Inputs
 - `design/architecture.md`, `design/mapping.yaml`, `design/adr/`.
 - Feature specs: {", ".join(f"`{f}`" for f in features) or "none"}.
@@ -495,8 +577,8 @@ Implement part of the target application in `{target_dir}`.
 
 ### Rules
 - Only write inside `{target_dir}`. Never modify `parity/` (scenarios, oracle, fixtures) - the kit rejects that.
-- You may run `cargo build`, `cargo check` and `cargo test` in `{target_dir}` to verify your work. Fix every compiler error before
-  you finish. Do not start the server yourself and do not try to reach the network except through cargo.
+- You may run cargo commands (`{build_cmd}`, `cargo check`, `cargo test`) in `{target_dir}` to verify your work. Fix every compiler
+  error before you finish. Do not start the server yourself and do not try to reach the network except through cargo.
 - Prefer plain SQL via the stack's query API with bound parameters (no string-built SQL). Quote Prisma's case-sensitive identifiers.
 - Add a short comment `// spec: BR-...` above code that implements a specific business rule.
 """

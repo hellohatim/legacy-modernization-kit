@@ -23,7 +23,13 @@ def ensure_gitignore(eng: Engine) -> None:
 
 
 def endpoint_lines(eps: list[dict]) -> str:
-    return "\n".join(f"  - `{e['id']}` {e.get('method', 'GET')} {e['route']} (file `{e['file']}`)" for e in eps)
+    def what(e: dict) -> str:
+        if e["kind"] == "http_endpoint":
+            return f"{e.get('method', 'GET')} {e['route']}"
+        if e["kind"] == "ui_route":
+            return f"page {e['route']}"
+        return e["kind"].replace("_", " ") + (f" {e['route']}" if e.get("route") else "")
+    return "\n".join(f"  - `{e['id']}` {what(e)} (file `{e['file']}`)" for e in eps)
 
 
 def load_dataset(eng: Engine, env: LocalEnv) -> list[str]:

@@ -47,6 +47,17 @@ rubrics:
       - { id: C6, check: judgment,      severity: minor,   statement: "Scenarios are written in the business-level DSL; UI selectors live only in adapters." }
       - { id: C7, check: deterministic, severity: major,   statement: "Every scenario runs against legacy without transport or server errors, returns the status its author expected, and is deterministic across 3 consecutive runs." }
 
+  P2e-flows:
+    unit: feature
+    fixer: e2e-author
+    criteria:
+      - { id: E1, check: deterministic, disputable: true, severity: blocker, statement: "Every page and server action of the group is exercised by a passing flow or listed as not testable with a reason." }
+      - { id: E2, check: judgment,      severity: major,   statement: "Flows assert business outcomes a user sees (amounts, statuses, lists, messages), not just that a page loaded." }
+      - { id: E3, check: judgment,      severity: major,   statement: "Validation errors and visible role differences are exercised." }
+      - { id: E4, check: deterministic, severity: blocker, statement: "Every flow passes on every legacy system it applies to (twice on the local copy, once on production)." }
+      - { id: E5, check: deterministic, severity: blocker, statement: "No flow triggers the production guard (pages or requests outside the test building)." }
+      - { id: E6, check: judgment,      severity: major,   statement: "`not_testable` is used only for entry points a browser genuinely cannot exercise." }
+
   P3-design:
     unit: app
     fixer: solution-architect        # diagram findings are routed to diagram-author
@@ -88,6 +99,7 @@ rubrics:
       - { id: F3, check: judgment,      severity: major,   statement: "Every blueprint pattern is observed in the pilot and maps a legacy pattern to a target recipe." }
       - { id: F4, check: deterministic, severity: major,   statement: "CI/CD and IaC for the foundation run green from a clean checkout." }
       - { id: F5, check: deterministic, severity: blocker, statement: "The foundation builds, starts, and replays every pilot scenario with no difference from the legacy oracle." }
+      - { id: F6, check: deterministic, severity: blocker, statement: "Every end-to-end flow of the pilot passes against the target." }
 
   P7-feature:                        # used by the reviewer inside the P7 build loop
     unit: feature
@@ -100,6 +112,7 @@ rubrics:
       - { id: B5, check: judgment,      severity: major,   statement: "Tests are meaningful: no assertion-free, skipped or tautological tests." }
       - { id: B6, check: deterministic, severity: major,   statement: "Traceability links from code to spec elements are complete." }
       - { id: B7, check: deterministic, severity: blocker, statement: "Every golden scenario of the unit replays against the target with no difference from the legacy oracle." }
+      - { id: B8, check: deterministic, severity: blocker, statement: "Every end-to-end flow of the unit passes against the target." }
 
   P8-parity:
     unit: wave

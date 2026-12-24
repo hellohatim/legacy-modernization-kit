@@ -40,6 +40,9 @@ class State:
         with self._lock:
             p = self.phase(phase_id)
             p["status"] = status
+            for stale in ("error", "reason"):  # describe the current status only
+                if stale not in extra:
+                    p.pop(stale, None)
             p.update(extra)
             if status == "running":
                 p["started"] = now_iso()

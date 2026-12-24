@@ -82,6 +82,7 @@ def route_matches(route: str, path: str) -> bool:
 def endpoint_for(eps: list[dict], sc: dict) -> dict | None:
     method = str(sc.get("request", {}).get("method", "GET")).upper()
     path = str(sc.get("request", {}).get("path", ""))
+    eps = [e for e in eps if e.get("kind", "http_endpoint") == "http_endpoint" and e.get("route")]
     exact = [e for e in eps if e.get("method", "GET") == method and e["route"] == path.split("?", 1)[0]]
     if exact:
         return exact[0]

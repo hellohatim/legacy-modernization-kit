@@ -96,6 +96,7 @@ The workspace is a git repository; each finished unit is a commit, so `git log` 
 | `lmk questions` / `lmk answer …` | List questions; record answers (re-derives affected features). |
 | `lmk doctor [--smoke]` | Preflight. |
 | `lmk env status\|up [--target]\|down` | Local test environment (database container, legacy and target servers) - §7. |
+| `lmk e2e prod-setup` / `lmk e2e run people [--system target]` | Production test building; replay a group's end-to-end flows - §7. |
 
 Runtimes (`agent_runtime.provider` / `critic_provider` in `kit.config.yaml`): `copilot`, `codex`, `claude`, `manual`.
 Copilot and Codex adapters were verified against the installed CLIs (Copilot CLI 1.0.x, Codex CLI 0.179); the Claude Code adapter follows
@@ -122,6 +123,7 @@ prefixes, grouped into units), the target stack and its build/run contract, and 
 |---|---|---|---|
 | **P1b Readiness** | Throwaway PostgreSQL container (tmpfs, own port); legacy app built from the **pinned commit** into `env/legacy/` (secret files left out; executed locally only, never sent to a model); the *fixture author* writes a synthetic dataset and test tokens | SQL loads on the migrated schema; every token gets its expected status from the running legacy app | - |
 | **P2 Characterization** | Per endpoint group the *characterization author* writes golden scenarios (`parity/scenarios/`); the kit replays them 3× against legacy and stores the oracle (`parity/oracle/`) | C1 endpoint coverage (success + failure per endpoint), C2 no business field masked, C7 expected status / no server errors / deterministic | C3 business outcomes, C4 negative paths, C5 normalizers |
+| **P2e End-to-end flows** | Per group the *e2e author* writes browser journeys (`parity/flows/<group>.yaml`) that open its pages and trigger its server actions as a user would; the kit runs them 2× on the local legacy copy and, for eligible owner flows, once on production inside a test building | E1 every page/action covered or `not_testable` with a reason, E4 flows pass on legacy, E5 production guard never triggered | E2 business outcomes asserted, E3 validation errors and role differences, E6 `not_testable` only where a browser genuinely can't |
 | **P3 Design** | *Solution architect* writes `design/architecture.md`, `design/mapping.yaml`, ADRs | A1 every endpoint/entity/concern mapped, A7 ADR sections | A2 security, A3 consistency, A5 shared-schema strategy |
 | **P5 Plan** | Work units: pilot group (foundation) first, then one unit per group | every in-scope endpoint in exactly one unit | - |
 | **P6 Foundation + pilot** | *Foundation builder* creates the target project (it may run only the configured `agent_commands`, e.g. `cargo`) | F5: builds, starts, every pilot scenario identical to legacy | F1 cross-cutting completeness |
@@ -139,6 +141,26 @@ This happens once per unit automatically; `lmk reopen` allows one more round.
 Builders get a shell restricted to `agent_commands`: Copilot refuses other commands that change anything, but auto-approves ones it
 classifies as read-only, so the kit also denies network and publishing tools (`curl`, `Invoke-WebRequest`, `ssh`, `git push`, `gh`, `cargo publish`, ...).
 Scenarios are read-only GET requests against one shared dataset (mutating scenarios need per-scenario database resets - not yet supported).
+
+**Full applications: two layers of evidence.** Exact golden scenarios cover the read APIs selected by
+`modernization.scenarios.include_routes`; pages and server actions are covered by end-to-end flows. Slice groups can then name whole
+features: `people: {routes: ["/api/v1/rooms"], features: [FEAT-room-and-inventory-management]}`. A flow is YAML: a `role`
+(`owner`, `admin`, `tenant` from `e2e.sessions`, or `anonymous`), the entry points it `covers`, and one-key steps (`goto`, `fill`, `select`,
+`check`, `click`, `upload`, `expect_url`, `expect_text`, `expect_no_text`, `expect_visible`, `expect_hidden`, `expect_field`, `save_url`).
+Elements are found the way a user finds them - role and accessible name, label, text or placeholder; CSS selectors are rejected - so the
+same flow runs unchanged against legacy and the rebuilt UI. `{{run}}` gives each run unique names. Flows are sealed like scenarios, run
+against the target in every build check (each failure is a non-disputable B8/F6 finding with the page's accessibility tree attached), and
+again in P8; P9 is NO-GO unless every flow passes on the target. The local database is restored from its seeded template before and after
+each flow suite.
+
+Local sessions are minted for the fixture users with the legacy app's dummy secret (Auth.js v5 JWE today). Production
+(`e2e.production`) is optional and treated as hostile territory: the owner's session cookie is read from a file outside the workspace
+(`session_file`) and never enters a prompt; `lmk e2e prod-setup` creates the test building (also done automatically on first use) and every
+production flow is pinned to it. A guard aborts requests to other hosts and any `blocked` path (pages with global effects, other
+buildings' data or outgoing messages), and fails the flow if the selected building changes. E-mail addresses and phone numbers are
+masked in page excerpts shown to models. Without the session file, flows run on the local copy only and the reports say so.
+`lmk e2e run <group> [--system legacy-local|legacy-prod|target]` replays a group's flows by hand (screenshots of failures under
+`parity/results/screenshots/`).
 Outputs that depend on today's date are handled by re-recording the legacy oracle whenever it was recorded on another day.
 
 `lmk env up [--target]` starts the database, legacy and (optionally) target servers so you can try them by hand with the tokens in

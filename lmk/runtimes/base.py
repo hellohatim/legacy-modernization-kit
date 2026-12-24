@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,9 @@ from typing import Any, Callable
 from ..util import no_console_kwargs, truncate
 
 Emit = Callable[..., None]
+# Failures no retry can fix (plan quota, billing, sign-in): the run halts instead of counting them against a unit.
+UNAVAILABLE = re.compile(r"quota|usage limit|insufficient (credits|balance|funds)|payment required|\b402\b|unauthori[sz]ed|"
+                         r"not (logged|signed) in|authentication (failed|required)|invalid api key", re.I)
 
 
 @dataclass
@@ -142,7 +146,7 @@ class CliAdapter(Adapter):
             transcript.close(); stderr_log.close()
             return RunResult(status="error", error=f"failed to start {self.binary}: {exc}")
 
-        state: dict[str, Any] = {"final": None, "last_text": "", "errors": [], "last_event": time.monotonic()}
+        state: dict[str, Any] = {"final": None, "last_text": "", "errors": [], "provider_errors": [], "last_event": time.monotonic()}
 
         def pump_stdout() -> None:
             assert proc.stdout is not None
@@ -162,6 +166,8 @@ class CliAdapter(Adapter):
                 for ev in self.parse_event(obj):
                     if ev.get("type") == "run.message" and ev.get("summary"):
                         state["last_text"] = ev["summary"]
+                    if ev.pop("provider_error", False):
+                        state["provider_errors"].append(str(ev.get("summary", "")))
                     ev_type = ev.pop("type")
                     emit(ev_type, **ev)
 
@@ -207,8 +213,11 @@ class CliAdapter(Adapter):
         err = fin.get("error")
         if proc.returncode != 0 or err:
             tail = "; ".join(state["errors"][-3:])
+            detail = "; ".join(state["provider_errors"][-2:])
+            message = "; ".join(m for m in (err, detail) if m) or tail or f"exit code {proc.returncode}"
+            unavailable = bool(UNAVAILABLE.search(" ".join((message, tail))))
             return RunResult(status="error", exit_code=proc.returncode, usage=usage, duration_ms=duration_ms,
                              cost_usd=fin.get("cost_usd"), final_text=state["last_text"],
-                             error=truncate(err or tail or f"exit code {proc.returncode}", 300), raw_status="error")
+                             error=truncate(message, 300), raw_status="unavailable" if unavailable else "error")
         return RunResult(status="finished", exit_code=0, usage=usage, duration_ms=duration_ms,
                          cost_usd=fin.get("cost_usd"), final_text=state["last_text"], raw_status="finished")

@@ -5,10 +5,10 @@ import os
 import traceback
 from typing import Callable
 
-from .engine import BudgetExhausted, Engine, Halt, StopRequested, WaitingManual
+from .engine import BudgetExhausted, Engine, Halt, RuntimeUnavailable, StopRequested, WaitingManual
 from .env import extend_tool_path
-from .phases import build, p0, p1, p1b, p2, p3, p4, p5, release
-from .phases.common import P0, P1, P1B, P2, P3, P4, P5, P6, P7, P8, P9, P11
+from .phases import build, p0, p1, p1b, p2, p2e, p3, p4, p5, release
+from .phases.common import P0, P1, P1B, P2, P2E, P3, P4, P5, P6, P7, P8, P9, P11
 from .util import truncate
 
 PHASES: list[tuple[str, Callable[[Engine], None], str]] = [
@@ -16,6 +16,7 @@ PHASES: list[tuple[str, Callable[[Engine], None], str]] = [
     (P1, p1.run, "Discovery: harvest, feature inventory, as-is specs (critique loops)"),
     (P1B, p1b.run, "Readiness: local database, synthetic dataset, test tokens, running legacy app"),
     (P2, p2.run, "Characterization: golden scenarios recorded against legacy (critique loops)"),
+    (P2E, p2e.run, "End-to-end flows: browser journeys validated against legacy, local and production (critique loops)"),
     (P3, p3.run, "Design: target architecture, mapping, ADRs (critique loop)"),
     (P4, p4.run, "Question pack: SME questions with defaults (critique loop)"),
     (P5, p5.run, "Plan: build units in dependency order"),
@@ -25,7 +26,7 @@ PHASES: list[tuple[str, Callable[[Engine], None], str]] = [
     (P9, release.run_p9, "Release readiness: go/no-go report (no deployment in local mode)"),
     (P11, release.run_p11, "Retrospective: kit metrics and improvement candidates"),
 ]
-MODERNIZATION = {P1B, P2, P3, P5, P6, P7, P8, P9, P11}
+MODERNIZATION = {P1B, P2, P2E, P3, P5, P6, P7, P8, P9, P11}
 EXIT = {"ok": 0, "failed": 1, "waiting": 3, "stopped": 4, "budget": 5}
 
 
@@ -102,6 +103,12 @@ def run_pipeline(eng: Engine, until: str | None = None, only: str | None = None,
             eng.ledger.emit("phase.halted", phase=pid, summary=str(exc), needs_human=True)
             echo(f"{pid}: {exc}. Raise agent_runtime.max_agent_runs in kit.config.yaml and run again.")
             return EXIT["budget"]
+        except RuntimeUnavailable as exc:
+            eng.state.set_phase(pid, "halted", reason=truncate(str(exc), 300))
+            eng.ledger.emit("phase.halted", phase=pid, summary=truncate(str(exc), 300), needs_human=True)
+            echo(f"{pid}: halted - {exc}. Restore the runtime (quota, sign-in) or switch agent_runtime.provider / critic_provider, "
+                 "then `lmk run` resumes; units in progress keep their work.")
+            return EXIT["stopped"]
         except Halt as exc:  # pragma: no cover
             eng.state.set_phase(pid, "halted", reason=str(exc))
             return EXIT["stopped"]

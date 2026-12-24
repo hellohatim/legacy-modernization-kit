@@ -10,7 +10,7 @@ from ..parity import (ORACLE_DIR, call, compare, load_scenarios, load_tokens, ma
                       validate_scenarios)
 from ..prompts import characterization_task, scenario_amendment_task
 from ..util import now_iso, read_json, read_yaml, write_json, write_yaml
-from .common import P2, features_for, slice_groups
+from .common import P2, features_for, scenario_endpoints, slice_groups
 from .p1b import endpoint_lines, load_dataset
 
 
@@ -81,6 +81,10 @@ def coverage_findings(eps: list[dict], scs: list[dict]) -> list[dict]:
 
 def run_group(eng: Engine, env: LocalEnv, group: str, eps: list[dict]) -> None:
     if eng.state.unit(P2, group).get("status") == "done":
+        return
+    eps = scenario_endpoints(eng, eps)
+    if not eps:
+        eng.unit_done(P2, group, scenarios=0, summary="no API endpoints for the scenario runner; covered by end-to-end flows (P2e)")
         return
     eng.unit_started(P2, group)
     feats = features_for(eng, {e["id"] for e in eps})

@@ -421,6 +421,42 @@ def cmd_reopen(args) -> int:
     return 0
 
 
+def cmd_e2e(args) -> int:
+    from .e2e import describe_failure, load_flows, run_flows
+    from .env import LocalEnv, extend_tool_path
+    from .phases import p2e
+    ws, eng = _load(args)
+    extend_tool_path()
+    try:
+        if args.action == "prod-setup":
+            bid = p2e.prod_setup(eng)
+            print(f"production test building ready: id {bid} (flows are pinned to it)")
+            return 0
+        if not args.group:
+            print("usage: lmk e2e run <group> [--system legacy-local|legacy-prod|target]", file=sys.stderr)
+            return 2
+        env = LocalEnv(eng)
+        if args.system == "legacy-prod":
+            tgt = p2e.prod_system(eng)
+            if tgt is None:
+                print(f"error: no production session - {eng.cfg.get('e2e.production.session_file')} is missing", file=sys.stderr)
+                return 1
+        else:
+            base = env.target().base_url if args.system == "target" else env.legacy().base_url
+            tgt = p2e.local_system(eng, env, args.system, base)
+        flows = load_flows(ws.root, args.group)
+        if args.system == "legacy-prod":
+            flows = [f for f in flows if p2e.prod_eligible(f, tgt)]
+        results = run_flows(tgt, flows, ws.root, ws.root / "parity" / "results" / "screenshots" / args.group / args.system)
+        by_id = {f["id"]: f for f in flows}
+        for r in results:
+            print(("PASS " if r["ok"] else "skip " if r["ok"] is None else "FAIL ") + (r["id"] if r["ok"] or r["ok"] is None else describe_failure(r, by_id[r["id"]])))
+        return 0 if all(r["ok"] is not False for r in results) else 1
+    except Exception as exc:  # noqa: BLE001
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
 def cmd_env(args) -> int:
     from .env import EnvError, LocalEnv, extend_tool_path
     from .phases.p1b import load_dataset
@@ -495,6 +531,10 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("retry", help="reset a phase or unit so it runs again")
     s.add_argument("phase"); s.add_argument("--unit"); s.add_argument("--fresh", action="store_true", help=argparse.SUPPRESS)  # kept for compatibility; retry always starts over
     s.set_defaults(fn=cmd_retry)
+    s = sub.add_parser("e2e", help="end-to-end flows: set up the production test building, or run a group's flows on one system")
+    s.add_argument("action", choices=["prod-setup", "run"]); s.add_argument("group", nargs="?")
+    s.add_argument("--system", default="legacy-local", choices=["legacy-local", "legacy-prod", "target"])
+    s.set_defaults(fn=cmd_e2e)
     s = sub.add_parser("reopen", help="resume finished units (default: the escalated ones) keeping their work and findings")
     s.add_argument("phase"); s.add_argument("--unit")
     s.set_defaults(fn=cmd_reopen)

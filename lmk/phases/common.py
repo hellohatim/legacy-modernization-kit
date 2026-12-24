@@ -13,36 +13,58 @@ from ..workspace import Workspace
 
 P0, P1, P4 = "P0-intake", "P1-discovery", "P4-question-pack"
 P1B, P2, P3, P5 = "P1b-readiness", "P2-characterization", "P3-design", "P5-plan"
+P2E = "P2e-flows"
 P6, P7, P8, P9, P11 = "P6-foundation", "P7-build", "P8-parity", "P9-release", "P11-retrospective"
 INVENTORY = "model/feature-inventory.yaml"
 SME_WEIGHT_DEFAULT = 0.9
 
 
 def slice_endpoints(eng: Engine) -> list[dict]:
-    """In-scope entry points of the modernization slice (`modernization.slice.include_routes` prefixes)."""
+    """In-scope entry points of the modernization slice: configured kinds, routed ones filtered by `include_routes` prefixes."""
     prefixes = eng.cfg.get("modernization.slice.include_routes", []) or []
     kinds = set(eng.cfg.get("modernization.slice.kinds", ["http_endpoint"]) or [])
-    eps = [e for e in load_eps(eng.ws, repo_ids(eng)) if e["kind"] in kinds and e.get("route")]
-    return [e for e in eps if not prefixes or any(e["route"].startswith(p) for p in prefixes)]
+    eps = [e for e in load_eps(eng.ws, repo_ids(eng)) if e["kind"] in kinds and (e.get("route") or e["kind"] == "server_action")]
+    return [e for e in eps if not prefixes or not e.get("route") or any(e["route"].startswith(p) for p in prefixes)]
+
+
+def scenario_endpoints(eng: Engine, eps: list[dict]) -> list[dict]:
+    """Entry points the GET scenario runner can characterize (P2): HTTP GET endpoints under `modernization.scenarios.include_routes`."""
+    prefixes = eng.cfg.get("modernization.scenarios.include_routes", ["/api/v1/"]) or []
+    return [e for e in eps if e["kind"] == "http_endpoint" and e.get("method", "GET") == "GET" and e.get("route")
+            and any(e["route"].startswith(p) for p in prefixes)]
+
+
+def flow_endpoints(eps: list[dict]) -> list[dict]:
+    """Entry points covered by end-to-end browser flows (P2e): pages and server actions."""
+    return [e for e in eps if e["kind"] in ("ui_route", "server_action")]
+
+
+def _group_rule(rule) -> tuple[list[str], set[str]]:
+    """A group is a list of route prefixes, or {routes: [...], features: [FEAT-...]}."""
+    if isinstance(rule, dict):
+        return list(rule.get("routes") or []), set(rule.get("features") or [])
+    return list(rule or []), set()
 
 
 def slice_groups(eng: Engine) -> dict[str, list[dict]]:
-    """Endpoint groups = units of P2/P7/P8. Configured as {group: [route prefixes]}; otherwise by the first path segment."""
+    """Endpoint groups = units of P2/P7/P8. Configured as {group: [route prefixes] | {routes, features}}; otherwise by the first
+    path segment. Routes are matched first; remaining entry points go to the first group that lists their feature."""
     eps = slice_endpoints(eng)
     cfg = eng.cfg.get("modernization.slice.groups", {}) or {}
     groups: dict[str, list[dict]] = {}
     if cfg:
+        owner = {ep: f["id"] for f in load_inventory(eng.ws).get("features", []) for ep in f.get("entry_points", [])}
+        rules = {g: _group_rule(r) for g, r in cfg.items()}
         for e in eps:
-            for g, prefixes in cfg.items():
-                if any(e["route"] == p or e["route"].startswith(p.rstrip("/") + "/") for p in prefixes):
-                    groups.setdefault(g, []).append(e)
-                    break
-            else:
-                groups.setdefault("other", []).append(e)
-        return groups
+            route = e.get("route") or ""
+            hit = next((g for g, (prefixes, _) in rules.items()
+                        if route and any(route == p or route.startswith(p.rstrip("/") + "/") for p in prefixes)), None)
+            hit = hit or next((g for g, (_, feats) in rules.items() if owner.get(e["id"]) in feats), None)
+            groups.setdefault(hit or "other", []).append(e)
+        return {g: groups[g] for g in list(cfg) + ["other"] if g in groups}
     base = [p.rstrip("/") for p in eng.cfg.get("modernization.slice.include_routes", []) or []]
     for e in eps:
-        rest = e["route"]
+        rest = e.get("route") or e["id"].rsplit(":", 1)[-1]
         for b in base:
             if rest.startswith(b):
                 rest = rest[len(b):]

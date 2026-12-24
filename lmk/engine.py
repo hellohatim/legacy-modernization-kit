@@ -43,6 +43,10 @@ class StopRequested(Halt):
     pass
 
 
+class RuntimeUnavailable(Halt):
+    """The agent CLI refuses all work (quota, billing, sign-in) - waiting or reconfiguring is the only fix."""
+
+
 @dataclass
 class AgentSpec:
     role: str
@@ -169,6 +173,10 @@ class Engine:
             usage = {k: v for k, v in (res.usage or {}).items() if k in ("input_tokens", "output_tokens", "duration_ms")}
             if res.cost_usd is not None:
                 usage["cost_usd"] = res.cost_usd
+            if res.raw_status == "unavailable":
+                self.ledger.emit("run.finished", status="error", raw_status="unavailable", summary=truncate(res.error or "", 200),
+                                 usage=usage or None, runtime=runtime, needs_human=True, **ctx)
+                raise RuntimeUnavailable(f"{provider} is unavailable: {res.error}")
             if res.status != "finished":
                 errors = [f"{provider} run {res.status}: {res.error}"]
                 self.ledger.emit("run.finished", status="error" if res.status == "error" else "expired", raw_status=res.raw_status,
