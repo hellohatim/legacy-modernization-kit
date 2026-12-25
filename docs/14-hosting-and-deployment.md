@@ -279,6 +279,17 @@ Each engagement keeps its state in exactly one place. A planned `lmk migrate` co
 engagement's state and event history into Postgres and pushes its workspace repo to the git server, so an
 engagement started on a laptop can move to the shared server without starting over.
 
+Status: the `postgres` backend is built (`lmk/pgbackend.py`) and passes the same backend contract tests and the
+same fixture pipeline as the file backend. Select it with `deployment.workflow_backend: postgres` and
+`deployment.state_db` (a connection URL, or `env://NAME` to read it from the environment; `vault://` follows with
+the vault integration) and install the driver with `pip install "lmk[postgres]"`. Tables: `engagements` (one row per
+engagement, carrying the stop request and the active runner's host, process id and heartbeat), `phases`, `units`,
+`counters` and `events`. Each change is one atomic statement that merges JSON, so concurrent writers never overwrite
+each other. Locks are advisory locks held on their own connection, so a crashed process cannot leave one behind. A
+runner on another machine counts as alive while its heartbeat is under 90 seconds old, and `lmk stop --now` refuses
+to kill a process that is not on the local machine. The `jobs` table and the orchestrator lease arrive with the
+orchestrator service.
+
 ### 11.2 One orchestrator per engagement
 
 An orchestrator process holds a lease row for its engagement and renews it periodically. A second orchestrator

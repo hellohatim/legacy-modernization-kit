@@ -75,6 +75,14 @@ class WorkflowBackend(ABC):
     @abstractmethod
     def clear_runner(self) -> None: ...
 
+    def runner_is_local(self) -> bool:
+        """Whether the active runner is a process on this machine (only then can it be killed from here)."""
+        return True
+
+    def touch_runner(self) -> None:
+        """Heartbeat of the active runner, called often and cheap; only shared backends need it (a process on another
+        machine cannot be checked for liveness, so it counts as alive while its heartbeat is recent)."""
+
 
 # --------------------------------------------------------------------------------------------- file locking
 class FileLock:
@@ -310,5 +318,16 @@ def make_backend(cfg, ws: Workspace) -> WorkflowBackend:
     if kind == "git-local":
         return FileBackend(ws)
     if kind == "postgres":
-        raise BackendError("deployment.workflow_backend: postgres is not available yet (roadmap M11b); use git-local")
+        from .secret_refs import SecretError, resolve_secret
+        try:
+            dsn = resolve_secret(cfg.get("deployment.state_db"))
+        except SecretError as exc:
+            raise BackendError(f"deployment.state_db: {exc}") from exc
+        if not dsn:
+            raise BackendError("deployment.workflow_backend: postgres needs deployment.state_db (a connection URL or env://NAME)")
+        try:
+            from .pgbackend import PostgresBackend
+        except ImportError as exc:
+            raise BackendError('the postgres backend needs the psycopg driver: pip install "psycopg[binary]"') from exc
+        return PostgresBackend(dsn, cfg.get("engagement.name", "engagement"))
     raise BackendError(f"unknown deployment.workflow_backend '{kind}' (git-local | postgres)")

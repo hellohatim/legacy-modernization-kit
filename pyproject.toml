@@ -9,6 +9,9 @@ description = "Legacy Modernization Kit - local mode (CLI, orchestrator, critiqu
 requires-python = ">=3.10"
 dependencies = ["PyYAML>=6", "jsonschema>=4"]
 
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.1"]
+
 [project.scripts]
 lmk = "lmk.cli:main"
 

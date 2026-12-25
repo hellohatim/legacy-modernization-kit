@@ -245,6 +245,9 @@ def stop(ws: Workspace, now: bool = False) -> dict:
     eng.backend.request_stop()
     if not now:
         return {"was_running": True, "pid": pid, "killed": False}
+    if not eng.backend.runner_is_local():
+        raise OpError("the run is on another machine: a stop was requested and it ends after its current step; "
+                      "`lmk stop --now` must be run on the machine that runs it")
     kill_pid(pid)
     for _ in range(20):
         if not pid_alive(pid):

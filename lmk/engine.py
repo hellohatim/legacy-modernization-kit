@@ -87,6 +87,7 @@ class Engine:
 
     # ------------------------------------------------------------------ helpers
     def check_stop(self) -> None:
+        self.backend.touch_runner()
         if self.backend.stop_requested():
             raise StopRequested("stop requested")
 
