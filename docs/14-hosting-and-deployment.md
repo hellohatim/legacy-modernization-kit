@@ -275,9 +275,16 @@ tasks run (`WorkerDispatcher`, `ParityLab`).
 | Job queue | None (tasks run as local processes) | `jobs` table; workers claim jobs with `SELECT ... FOR UPDATE SKIP LOCKED` |
 | Artifacts | Workspace git repo on disk | Workspace git repo on the client's git server |
 
-Each engagement keeps its state in exactly one place. A planned `lmk migrate` command imports a local
-engagement's state and event history into Postgres and pushes its workspace repo to the git server, so an
-engagement started on a laptop can move to the shared server without starting over.
+Each engagement keeps its state in exactly one place. `lmk migrate --state-db <url-or-env://NAME>` imports a
+local engagement's state, event history and approval files into Postgres and switches the workspace config to
+the shared backend. `--workspace-repo` also pushes the workspace to the git server, so an engagement started on
+a laptop can move to the shared server without starting over.
+
+The Control API (`python -m lmk.api --workspace <dir>`) exposes the operations layer over HTTP. Sign-in is OIDC
+(device code for the CLI); roles come from group claims mapped in `access.roles`. Every mutating call is a
+`human.*` event. Approvals are written to `approvals/` and, on Postgres, to the `approvals` table. The remote
+CLI uses `lmk login`, `lmk context use`, and the same commands as local mode. For development,
+`docker compose -f docker-compose.dev.yml up -d` starts Postgres on port 55441.
 
 Status: the `postgres` backend is built (`lmk/pgbackend.py`) and passes the same backend contract tests and the
 same fixture pipeline as the file backend. Select it with `deployment.workflow_backend: postgres` and
@@ -287,8 +294,14 @@ engagement, carrying the stop request and the active runner's host, process id a
 `counters` and `events`. Each change is one atomic statement that merges JSON, so concurrent writers never overwrite
 each other. Locks are advisory locks held on their own connection, so a crashed process cannot leave one behind. A
 runner on another machine counts as alive while its heartbeat is under 90 seconds old, and `lmk stop --now` refuses
-to kill a process that is not on the local machine. The `jobs` table and the orchestrator lease arrive with the
-orchestrator service.
+to kill a process that is not on the local machine.
+
+The orchestrator service (`python -m lmk.orchestrator --workspace <dir>`) holds a lease on the engagement row
+(`lease_host`, `lease_pid`, `lease_beat`, renewed every 10 seconds, expired after 45). A second orchestrator
+refuses to start while the lease is live. `lmk run` on a Postgres engagement enqueues a `jobs` row; the
+orchestrator claims it with `FOR UPDATE SKIP LOCKED` and runs the pipeline. If no orchestrator is up, `lmk run`
+starts one that exits after a short idle period. Jobs left running by a dead orchestrator are requeued when the
+replacement takes the lease. Schema version 2 adds the lease columns, `jobs` and `approvals`.
 
 ### 11.2 One orchestrator per engagement
 

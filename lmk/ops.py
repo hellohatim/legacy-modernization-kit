@@ -199,6 +199,15 @@ def _claim_runner(backend: WorkflowBackend, pid: int, may_hold: int | None = Non
     backend.set_runner(pid)
 
 
+def _spawn(cmd: list[str], ws: Workspace) -> subprocess.Popen:
+    flags = 0
+    if os.name == "nt":
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+    log = ws.run_log.open("ab")
+    return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, creationflags=flags,
+                            close_fds=True, cwd=str(ws.root), **({} if os.name == "nt" else {"start_new_session": True}))
+
+
 @operation("run")
 def start_run(ws: Workspace, until: str | None = None, only: str | None = None) -> dict:
     """Start the pipeline in the background; it resumes where the last run stopped."""
@@ -206,28 +215,53 @@ def start_run(ws: Workspace, until: str | None = None, only: str | None = None) 
         if token:
             _phase(token)
     backend = _backend(ws)
+    if backend.name == "postgres":
+        return _enqueue_run(ws, backend, until, only)
     cmd = [sys.executable, "-m", "lmk", "--workspace", str(ws.root), "run", "--foreground"]
     if until:
         cmd += ["--until", until]
     if only:
         cmd += ["--only", only]
-    flags = 0
-    if os.name == "nt":
-        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
     with backend.lock("runner"):
         current = backend.runner()
         if current:
             raise OpError(f"a run is already active (pid {current}). Use `lmk watch` / `lmk status`, or `lmk stop`.")
-        log = ws.run_log.open("ab")
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, creationflags=flags,
-                                close_fds=True, cwd=str(ws.root), **({} if os.name == "nt" else {"start_new_session": True}))
+        proc = _spawn(cmd, ws)
         backend.set_runner(proc.pid)
     return {"pid": proc.pid, "log": str(ws.run_log)}
+
+
+def _enqueue_run(ws: Workspace, backend: WorkflowBackend, until: str | None, only: str | None) -> dict:
+    """Postgres: queue the run for the orchestrator. If none holds the lease, start one that exits when idle."""
+    job_id = backend.enqueue("run", {"until": until, "only": only})
+    holder = backend.lease_holder()
+    pid = holder["pid"] if holder else None
+    if holder is None:
+        proc = _spawn([sys.executable, "-m", "lmk.orchestrator", "--workspace", str(ws.root), "--idle", "8"], ws)
+        pid = proc.pid
+    return {"pid": pid, "job_id": job_id, "log": str(ws.run_log), "queued": True}
 
 
 def run_here(ws: Workspace, until: str | None = None, only: str | None = None, echo: Callable[[str], None] = print) -> int:
     """Run the pipeline in this process (local mode only); returns the pipeline exit code."""
     eng = _engine(ws)
+    if eng.backend.name == "postgres":
+        from .orchestrator import OrchestratorError, serve
+        try:
+            job = _enqueue_run(ws, eng.backend, until, only)
+            # If we did not start an orchestrator, one is already serving; wait for our job.
+            deadline = time.time() + 3600
+            while time.time() < deadline:
+                rec = eng.backend.job(job["job_id"])
+                if rec and rec["status"] in ("done", "failed"):
+                    if rec["status"] == "failed":
+                        echo(rec.get("error") or "run failed")
+                        return 1
+                    return int((rec.get("result") or {}).get("exit") or 0)
+                time.sleep(0.3)
+            raise OpError("timed out waiting for the orchestrator to finish the run")
+        except OrchestratorError as exc:
+            raise OpError(str(exc)) from exc
     with eng.backend.lock("runner"):
         _claim_runner(eng.backend, os.getpid(), may_hold=os.getpid())  # `lmk run` records the child's pid before it starts
     try:
@@ -341,6 +375,8 @@ def answer(ws: Workspace, items: list[dict], by: str = "cli-user") -> dict:
         res = record_answer(eng, it["id"], it["option"], it.get("comment", ""), by)
         stale.update(res["stale_features"])
         recorded.append({"id": it["id"], "option": it["option"], "status": res["question"]["status"]})
+        eng.ledger.emit("human.answer", unit=it["id"], actor={"id": by, "channel": "cli"},
+                        comment=it.get("comment") or None, summary=f"{it['id']} -> {it['option']}", refs=[it["id"]])
     return {"recorded": recorded, "stale_features": sorted(stale)}
 
 
@@ -450,3 +486,204 @@ def env(ws: Workspace, action: str = "status", target: bool = False) -> dict:
                 "servers": servers, "tokens": "parity/fixtures/tokens.yaml"}
     except EnvError as exc:
         raise OpError(str(exc)) from exc
+
+
+# ------------------------------------------------------------------------------------------------- inbox / show / approvals / budget
+def _actor(by: str, channel: str = "cli", role: str | None = None) -> dict:
+    actor = {"id": by, "channel": channel}
+    if role:
+        actor["role"] = role
+    return actor
+
+
+@operation("inbox")
+def inbox(ws: Workspace, roles: list[str] | None = None) -> dict:
+    """Items waiting on a person: unanswered pack questions, pending approvals, halted or waiting phases, parked units."""
+    from .approvals import list_approvals
+    from .questions import load_final
+    eng = _engine(ws)
+    roles = roles or []
+    items = []
+    for q in load_final(eng).get("questions") or []:
+        if q.get("status") == "in-pack":
+            sme = f"sme:{q.get('sme_role', 'business')}"
+            if not roles or sme in roles or "delivery-engineer" in roles or "viewer" in roles:
+                items.append({"kind": "question", "id": q["id"], "role": sme, "summary": q.get("question", "")})
+    for rec in list_approvals(eng):
+        if rec.get("status") == "pending":
+            if not roles or rec.get("role") in roles or "delivery-engineer" in roles or "viewer" in roles:
+                items.append({"kind": "approval", "id": rec["id"], "role": rec.get("role"), "summary": rec.get("title", rec["id"])})
+    for pid, _, desc in PHASES:
+        p = eng.state.phase(pid)
+        if p.get("status") in ("waiting", "halted", "failed"):
+            if not roles or "delivery-engineer" in roles or "viewer" in roles:
+                items.append({"kind": "phase", "id": pid, "role": "delivery-engineer",
+                              "summary": p.get("waiting_on") or p.get("reason") or p.get("error") or desc})
+        for uid, u in eng.state.units(pid).items():
+            if u.get("status") in ("parked", "waiting"):
+                if not roles or "delivery-engineer" in roles or "viewer" in roles:
+                    items.append({"kind": "unit", "id": uid, "phase": pid, "role": "delivery-engineer",
+                                  "summary": u.get("reason") or u.get("summary") or u["status"]})
+    return {"items": items}
+
+
+@operation("show")
+def show(ws: Workspace, artifact_id: str) -> dict:
+    """One artifact by id: Q-*, FEAT-*, ADR-*, CRT-*, a report name, or an approval gate."""
+    from .approvals import get_approval
+    from .questions import load_final
+    from .util import read_yaml
+    eng = _engine(ws)
+    aid = artifact_id.strip()
+    if aid.startswith("Q-"):
+        q = next((x for x in load_final(eng).get("questions") or [] if x["id"] == aid), None)
+        if not q:
+            raise OpError(f"unknown question {aid}", 2)
+        return {"id": aid, "kind": "question", "artifact": q}
+    if aid.startswith("FEAT-"):
+        path = ws.features_dir / f"{aid}.yaml"
+        if not path.exists():
+            path = ws.model / "features" / f"{aid}.yaml"
+        if not path.exists():
+            raise OpError(f"unknown feature {aid}", 2)
+        return {"id": aid, "kind": "feature", "path": ws.rel(path), "artifact": read_yaml(path, {})}
+    if aid.startswith("ADR-"):
+        matches = list((ws.root / "design" / "adr").glob(f"{aid}*")) if (ws.root / "design" / "adr").exists() else []
+        if not matches:
+            raise OpError(f"unknown ADR {aid}", 2)
+        return {"id": aid, "kind": "adr", "path": ws.rel(matches[0]), "text": matches[0].read_text(encoding="utf-8")}
+    if aid.startswith("CRT-"):
+        for f in ws.critique.rglob("findings.yaml"):
+            for finding in read_yaml(f, []) or []:
+                if finding.get("id") == aid:
+                    return {"id": aid, "kind": "finding", "path": ws.rel(f), "artifact": finding}
+        raise OpError(f"unknown finding {aid}", 2)
+    rec = get_approval(eng, aid)
+    if rec:
+        return {"id": aid, "kind": "approval", "artifact": rec}
+    for rel in (f"reports/{aid}", f"reports/{aid}.md", aid):
+        path = ws.root / rel
+        if path.is_file():
+            return {"id": aid, "kind": "file", "path": ws.rel(path), "text": path.read_text(encoding="utf-8", errors="replace")}
+    raise OpError(f"nothing named {aid}", 2)
+
+
+@operation("approvals")
+def approvals(ws: Workspace) -> dict:
+    from .approvals import list_approvals
+    return {"approvals": list_approvals(_engine(ws))}
+
+
+def _decide(ws: Workspace, gate_id: str, status: str, by: str, comment: str, role: str | None, channel: str) -> dict:
+    from .approvals import GATES, get_approval, put_approval
+    eng = _engine(ws)
+    rec = get_approval(eng, gate_id)
+    if not rec:
+        raise OpError(f"no approval named {gate_id}", 2)
+    if rec.get("status") != "pending":
+        raise OpError(f"{gate_id} is already {rec.get('status')}")
+    sod = eng.cfg.get("access.separation_of_duties", True)
+    if sod and rec.get("requested_by") and rec["requested_by"] == by and rec.get("kind") == "release":
+        raise OpError("separation of duties: the person who requested a release cannot approve it")
+    rec = {**rec, "status": status, "decided_by": by, "decided_role": role or (GATES.get(gate_id) or {}).get("role"),
+           "decided_at": __import__("lmk.util", fromlist=["now_iso"]).now_iso(), "comment": comment}
+    put_approval(eng, rec)
+    event = "human.approval" if status == "approved" else "human.rejection"
+    eng.ledger.emit(event, unit=gate_id, actor=_actor(by, channel, rec.get("decided_role")),
+                    comment=comment or None, summary=f"{gate_id} {status}", refs=[gate_id])
+    eng.checkpoint(f"{gate_id} {status} by {by}")
+    return rec
+
+
+@operation("approve")
+def approve(ws: Workspace, gate_id: str, comment: str = "", by: str = "cli-user", role: str | None = None,
+            channel: str = "cli") -> dict:
+    return _decide(ws, gate_id, "approved", by, comment, role, channel)
+
+
+@operation("reject")
+def reject(ws: Workspace, gate_id: str, reason: str, by: str = "cli-user", role: str | None = None,
+           channel: str = "cli") -> dict:
+    if not (reason or "").strip():
+        raise OpError("reject needs a reason", 2)
+    return _decide(ws, gate_id, "rejected", by, reason, role, channel)
+
+
+@operation("budget")
+def budget(ws: Workspace) -> dict:
+    eng = _engine(ws)
+    if getattr(eng.backend, "read_budget", None):
+        stored = eng.backend.read_budget()
+    else:
+        from .util import read_json
+        stored = read_json(ws.lmk / "budget.json", {}) or {}
+    cfg_budget = eng.cfg.get("agent_runtime.budget", {}) or {}
+    return {"runs_used": eng.state.counter("runs"), "max_runs": eng.cfg.get("agent_runtime.max_agent_runs"),
+            "total_usd": stored.get("total_usd", cfg_budget.get("total_usd")),
+            "reason": stored.get("reason"), "updated_by": stored.get("updated_by")}
+
+
+@operation("budget_set")
+def budget_set(ws: Workspace, total_usd: float, reason: str, by: str = "cli-user") -> dict:
+    if not reason.strip():
+        raise OpError("a budget change needs a reason", 2)
+    eng = _engine(ws)
+    data = {"total_usd": float(total_usd), "reason": reason, "updated_by": by,
+            "updated_at": __import__("lmk.util", fromlist=["now_iso"]).now_iso()}
+    if getattr(eng.backend, "write_budget", None):
+        eng.backend.write_budget(data)
+    else:
+        from .util import write_json
+        write_json(ws.lmk / "budget.json", data)
+    eng.ledger.emit("human.budget_change", actor=_actor(by, "cli", "approver:budget"), comment=reason,
+                    summary=f"budget set to {total_usd}")
+    return budget(ws)
+
+
+@operation("migrate")
+def migrate(ws: Workspace, state_db: str, workspace_repo: str | None = None, force: bool = False) -> dict:
+    """Import a local engagement's state and events into Postgres and point the config at the shared backend."""
+    from .backend import FileBackend
+    from .config import Config
+    from .pgbackend import PostgresBackend
+    from .secret_refs import resolve_secret
+    from .util import read_yaml
+    import yaml
+    cfg = Config.load(ws.config_file)
+    if cfg.get("deployment.workflow_backend", "git-local") != "git-local":
+        raise OpError("this workspace is not on the git-local backend", 2)
+    dsn = resolve_secret(state_db) if state_db.startswith(("env://", "vault://")) else state_db
+    if not dsn:
+        raise OpError("migrate needs a Postgres connection URL or env://NAME", 2)
+    engagement = cfg.get("engagement.name", "engagement")
+    dest = PostgresBackend(dsn, engagement)
+    existing = dest.read_events()
+    if existing and not force:
+        raise OpError(f"engagement {engagement} already has events in Postgres (pass force to replace them)")
+    src = FileBackend(ws)
+    approvals = []
+    adir = ws.root / "approvals"
+    if adir.is_dir():
+        for f in sorted(adir.glob("*.yaml")):
+            rec = read_yaml(f, {}) or {}
+            if rec.get("id"):
+                approvals.append(rec)
+    dest.import_snapshot(src.read_state(), src.read_events(), approvals)
+    raw = read_yaml(ws.config_file, {}) or {}
+    raw.setdefault("deployment", {})
+    raw["deployment"]["mode"] = "self-hosted"
+    raw["deployment"]["workflow_backend"] = "postgres"
+    raw["deployment"]["state_db"] = state_db
+    if workspace_repo:
+        raw["deployment"]["workspace_repo"] = workspace_repo
+    ws.config_file.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    pushed = False
+    if workspace_repo:
+        from .githost import make_git_host, workspace_remote
+        git = WorkspaceGit(ws.root)
+        git.checkpoint("lmk migrate: point config at Postgres")
+        url, token = workspace_remote(Config.load(ws.config_file))
+        git.push(make_git_host(Config.load(ws.config_file)).authenticated_url(url or workspace_repo, token))
+        pushed = True
+    return {"engagement": engagement, "events": len(src.read_events()), "phases": len(src.read_state().get("phases") or {}),
+            "approvals": len(approvals), "pushed": pushed, "state_db": state_db}

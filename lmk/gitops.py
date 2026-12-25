@@ -138,6 +138,27 @@ class WorkspaceGit:
             self._git("worktree", "prune")
             self._git("branch", "-D", branch)
 
+    def ensure_remote(self, url: str, name: str = "origin") -> None:
+        with self._lock:
+            current = self._git("remote", "get-url", name).stdout.strip()
+            if not current:
+                self._git("remote", "add", name, url, check=True)
+            elif current != url:
+                self._git("remote", "set-url", name, url, check=True)
+
+    def push(self, url: str, ref: str = "HEAD:main") -> None:
+        """Push the workspace branch to `url`. The URL may carry a token; it is not stored as a remote."""
+        with self._lock:
+            r = self._git("push", url, ref)
+            if r.returncode != 0:
+                raise RuntimeError(f"git push failed: {r.stderr.strip()}")
+
+    def pull(self, url: str, ref: str = "main") -> None:
+        with self._lock:
+            r = self._git("pull", "--ff-only", url, ref)
+            if r.returncode != 0:
+                raise RuntimeError(f"git pull failed: {r.stderr.strip()}")
+
     def restore(self, paths: list[str]) -> list[str]:
         """Restore tracked files to HEAD; returns the paths that could not be restored."""
         failed = []

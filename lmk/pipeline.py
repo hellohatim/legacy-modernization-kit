@@ -120,8 +120,17 @@ def run_pipeline(eng: Engine, until: str | None = None, only: str | None = None,
         eng.state.set_phase(pid, "done")
         eng.ledger.emit("phase.finished", phase=pid, summary=desc)
         eng.ledger.emit("gate.passed", phase=pid, summary=f"{pid} gate passed")
+        _open_gates(eng, pid)
         if pid == P1 and eng.state.phase(P4).get("status") == "done":  # discovery changed -> questions are out of date
             eng.state.set_phase(P4, "pending")
             eng.state.set_unit(P4, "candidates", "pending")
             eng.state.set_unit(P4, "compose", "pending")
     return EXIT["ok"]
+
+
+def _open_gates(eng: Engine, pid: str) -> None:
+    from .approvals import open_gate
+    if pid == P9:
+        open_gate(eng, "REL-wave-1")
+    if pid == P3 and eng.cfg.get("engagement.autonomy") == "L2-supervised":
+        open_gate(eng, "GATE-P3-design")

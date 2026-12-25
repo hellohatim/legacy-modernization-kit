@@ -1,0 +1,14 @@
+# Development stand-ins for a self-hosted install: Postgres for orchestrator state, nothing else.
+#   docker compose -f docker-compose.dev.yml up -d
+#   set LMK_STATE_DB=postgresql://lmk:lmk@127.0.0.1:55441/lmk
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: lmk
+      POSTGRES_PASSWORD: lmk
+      POSTGRES_DB: lmk
+    ports:
+      - "127.0.0.1:55441:5432"
+    tmpfs:
+      - /var/lib/postgresql/data

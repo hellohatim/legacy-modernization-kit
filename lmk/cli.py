@@ -17,6 +17,9 @@ COMMAND_OPS = {
     "init": ["init"], "doctor": ["doctor", "doctor_smoke"], "run": ["run"], "stop": ["stop"], "status": ["status"], "watch": ["events"],
     "logs": ["logs"], "questions": ["questions"], "answer": ["answer"], "retry": ["retry"], "reopen": ["reopen"],
     "e2e": ["e2e_prod_setup", "e2e_run"], "env": ["env"],
+    "inbox": ["inbox"], "show": ["show"], "approvals": ["approvals"], "approve": ["approve"], "reject": ["reject"],
+    "budget": ["budget", "budget_set"], "migrate": ["migrate"],
+    "login": [], "logout": [], "context": [],
 }
 
 
@@ -73,10 +76,27 @@ def cmd_doctor(args) -> int:
 
 
 # ------------------------------------------------------------------------------------------------- run / stop
+def _remote():
+    from . import remote
+    ctx = remote.active()
+    if not ctx:
+        return None
+    return remote.Remote(ctx["url"], ctx["engagement"])
+
+
 def cmd_run(args) -> int:
+    client = None if args.workspace or args.foreground else _remote()
+    if client and not _local_workspace(args):
+        res = client.run(args.until, args.only)
+        print(f"queued job {res.get('job_id')} on the orchestrator. Follow with `lmk watch`.")
+        return 0
     ws = _ws(args)
     if args.detach and not args.foreground:
         res = ops.start_run(ws, until=args.until, only=args.only)
+        if res.get("queued"):
+            print(f"queued job {res['job_id']} for the orchestrator (pid {res['pid']}). Follow with `lmk watch`.")
+            print(f"log: {res['log']}")
+            return 0
         print(f"started in the background (pid {res['pid']}). Follow with `lmk watch`, check with `lmk status`, stop with `lmk stop`.")
         print(f"log: {res['log']}")
         return 0
@@ -86,7 +106,8 @@ def cmd_run(args) -> int:
 
 
 def cmd_stop(args) -> int:
-    res = ops.stop(_ws(args), now=args.now)
+    client = None if _local_workspace(args) else _remote()
+    res = client.stop(args.now) if client else ops.stop(_ws(args), now=args.now)
     if not res["was_running"]:
         print("no active run")
     elif res["killed"]:
@@ -98,7 +119,8 @@ def cmd_stop(args) -> int:
 
 # ------------------------------------------------------------------------------------------------- status / watch / logs
 def cmd_status(args) -> int:
-    res = ops.status(_ws(args))
+    client = None if _local_workspace(args) else _remote()
+    res = client.status() if client else ops.status(_ws(args))
     if args.json:
         print(json.dumps(res, indent=2))
         return 0
@@ -132,6 +154,26 @@ def cmd_status(args) -> int:
 
 
 def cmd_watch(args) -> int:
+    client = None if _local_workspace(args) else _remote()
+    if client:
+        seen = 0 if args.all else client.events()["next"]
+        print("watching (Ctrl+C to stop watching)...")
+        try:
+            while True:
+                res = client.events(seen)
+                for e in res["events"]:
+                    if e["type"] in ("run.tool_call", "run.message") and not args.verbose:
+                        continue
+                    print(_fmt_event(e), flush=True)
+                seen = res["next"]
+                if not res["running"] and not res["events"]:
+                    time.sleep(args.interval)
+                    if not client.events(seen)["running"]:
+                        print("no active run.")
+                        return 0
+                time.sleep(args.interval)
+        except KeyboardInterrupt:
+            return 0
     ws = _ws(args)
     seen = 0 if args.all else ops.events(ws)["next"]
     print("watching (Ctrl+C to stop watching; a background run keeps going)...")
@@ -157,7 +199,8 @@ def cmd_watch(args) -> int:
 
 
 def cmd_logs(args) -> int:
-    res = ops.logs(_ws(args), args.run_id, args.lines)
+    client = None if _local_workspace(args) else _remote()
+    res = client.logs(args.run_id, args.lines) if client else ops.logs(_ws(args), args.run_id, args.lines)
     if not res["run"]:
         print("no runs yet")
         return 0
@@ -173,7 +216,8 @@ def cmd_logs(args) -> int:
 
 # ------------------------------------------------------------------------------------------------- questions
 def cmd_questions(args) -> int:
-    res = ops.questions(_ws(args))
+    client = None if _local_workspace(args) else _remote()
+    res = client.questions() if client else ops.questions(_ws(args))
     if not res["questions"]:
         print("no questions yet (run P4)")
         return 0
@@ -193,7 +237,8 @@ def cmd_answer(args) -> int:
     else:
         print("usage: lmk answer Q-1 --option A [--comment ...]   or   lmk answer --file questions/packs/answers.yaml")
         return 2
-    res = ops.answer(_ws(args), items, args.by)
+    client = None if _local_workspace(args) else _remote()
+    res = client.answer(items) if client else ops.answer(_ws(args), items, args.by)
     for r in res["recorded"]:
         print(f"{r['id']}: recorded option {r['option']} ({r['status']})")
     if res["stale_features"]:
@@ -203,13 +248,15 @@ def cmd_answer(args) -> int:
 
 # ------------------------------------------------------------------------------------------------- retry / reopen
 def cmd_retry(args) -> int:
-    res = ops.retry(_ws(args), args.phase, args.unit)
+    client = None if _local_workspace(args) else _remote()
+    res = client.retry(args.phase, args.unit) if client else ops.retry(_ws(args), args.phase, args.unit)
     print(f"{res['phase']}: {', '.join(res['targets']) or 'phase'} reset to pending")
     return 0
 
 
 def cmd_reopen(args) -> int:
-    res = ops.reopen(_ws(args), args.phase, args.unit)
+    client = None if _local_workspace(args) else _remote()
+    res = client.reopen(args.phase, args.unit) if client else ops.reopen(_ws(args), args.phase, args.unit)
     print(f"{res['phase']}: reopened {', '.join(res['reopened']) or 'nothing (no escalated units)'}; work and findings kept")
     return 0
 
@@ -239,6 +286,130 @@ def cmd_env(args) -> int:
     for s in res["servers"]:
         print(f"{s['name']:<9} {'up' if s['up'] else 'down':<5} {s['url']}   log: {s['log']}")
     print(f"test tokens: {res['tokens']} (send as 'Authorization: Bearer <token>')")
+    return 0
+
+
+def _local_workspace(args) -> bool:
+    if getattr(args, "workspace", None):
+        return True
+    try:
+        Workspace.find()
+        return True
+    except WorkspaceError:
+        return False
+
+
+def cmd_inbox(args) -> int:
+    client = None if _local_workspace(args) else _remote()
+    res = client.inbox() if client else ops.inbox(_ws(args))
+    if not res["items"]:
+        print("nothing waiting")
+        return 0
+    for item in res["items"]:
+        print(f"{item['kind']:<10} {item['id']:<22} {item.get('role') or '':<22} {truncate(item.get('summary') or '', 80)}")
+    return 0
+
+
+def cmd_show(args) -> int:
+    client = None if _local_workspace(args) else _remote()
+    res = client.show(args.id) if client else ops.show(_ws(args), args.id)
+    if res.get("text"):
+        print(res["text"])
+    else:
+        print(json.dumps(res.get("artifact"), indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_approvals(args) -> int:
+    client = None if _local_workspace(args) else _remote()
+    res = client.approvals() if client else ops.approvals(_ws(args))
+    if not res["approvals"]:
+        print("no approvals")
+        return 0
+    for rec in res["approvals"]:
+        print(f"{rec['id']:<20} {rec['status']:<10} {rec.get('title', '')}")
+    return 0
+
+
+def cmd_approve(args) -> int:
+    client = None if _local_workspace(args) else _remote()
+    rec = client.approve(args.gate, args.comment or "") if client else ops.approve(_ws(args), args.gate, args.comment or "", args.by)
+    print(f"{rec['id']}: approved")
+    return 0
+
+
+def cmd_reject(args) -> int:
+    client = None if _local_workspace(args) else _remote()
+    rec = client.reject(args.gate, args.reason) if client else ops.reject(_ws(args), args.gate, args.reason, args.by)
+    print(f"{rec['id']}: rejected")
+    return 0
+
+
+def cmd_budget(args) -> int:
+    if args.budget_cmd == "set":
+        res = ops.budget_set(_ws(args), args.total, args.reason, args.by)
+    else:
+        client = None if _local_workspace(args) else _remote()
+        res = client.budget() if client else ops.budget(_ws(args))
+    print(f"agent runs: {res['runs_used']}/{res['max_runs']}")
+    if res.get("total_usd") is not None:
+        print(f"budget: {res['total_usd']} USD" + (f" ({res['reason']})" if res.get("reason") else ""))
+    return 0
+
+
+def cmd_migrate(args) -> int:
+    res = ops.migrate(_ws(args), args.state_db, args.workspace_repo, args.force)
+    print(f"migrated {res['engagement']}: {res['events']} events, {res['phases']} phases, {res['approvals']} approvals")
+    if res["pushed"]:
+        print("workspace pushed to the git remote")
+    print("start the orchestrator with `python -m lmk.orchestrator --workspace <dir>`")
+    return 0
+
+
+def cmd_login(args) -> int:
+    from . import oidc, remote
+    client = remote.Remote(args.url, engagement="")
+    meta = client.meta()
+    issuer, client_id = meta.get("issuer"), meta.get("client_id")
+    if not issuer or not client_id:
+        raise OpError("the Control API is not configured for OIDC device-code sign-in", 2)
+    started = oidc.device_start(issuer, client_id)
+    print(f"Open {started.get('verification_uri_complete') or started.get('verification_uri')} and enter code {started.get('user_code')}")
+    tokens = oidc.device_poll(issuer, client_id, started["device_code"], int(started.get("interval") or 5))
+    remote.save_token(tokens["access_token"])
+    ctx = remote.load_context()
+    ctx.setdefault("servers", {})
+    name = args.name or meta.get("engagement") or "default"
+    ctx["servers"][name] = {"url": args.url.rstrip("/"), "engagement": meta.get("engagement")}
+    ctx["current"] = name
+    remote.save_context(ctx)
+    print(f"signed in; context {name} -> {args.url}")
+    return 0
+
+
+def cmd_logout(args) -> int:
+    from . import remote
+    remote.clear_token()
+    print("signed out")
+    return 0
+
+
+def cmd_context(args) -> int:
+    from . import remote
+    ctx = remote.load_context()
+    if args.context_cmd == "use":
+        if args.name not in (ctx.get("servers") or {}):
+            raise OpError(f"unknown context {args.name}; sign in with `lmk login` first", 2)
+        ctx["current"] = args.name
+        remote.save_context(ctx)
+        print(f"using {args.name}")
+        return 0
+    current = ctx.get("current")
+    for name, server in (ctx.get("servers") or {}).items():
+        mark = "*" if name == current else " "
+        print(f"{mark} {name:<24} {server.get('engagement')}  {server.get('url')}")
+    if not ctx.get("servers"):
+        print("no contexts; run `lmk login <url>`")
     return 0
 
 
@@ -293,6 +464,28 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("env", help="local test environment: database, legacy app, target app")
     s.add_argument("action", choices=["status", "up", "down"]); s.add_argument("--target", action="store_true", help="with up: also build and start the target")
     s.set_defaults(fn=cmd_env)
+
+    s = sub.add_parser("inbox", help="items waiting on a person"); s.set_defaults(fn=cmd_inbox)
+    s = sub.add_parser("show", help="show one artifact"); s.add_argument("id"); s.set_defaults(fn=cmd_show)
+    s = sub.add_parser("approvals", help="list approval gates"); s.set_defaults(fn=cmd_approvals)
+    s = sub.add_parser("approve", help="approve a gate"); s.add_argument("gate"); s.add_argument("--comment"); s.add_argument("--by", default="cli-user")
+    s.set_defaults(fn=cmd_approve)
+    s = sub.add_parser("reject", help="reject a gate"); s.add_argument("gate"); s.add_argument("--reason", required=True); s.add_argument("--by", default="cli-user")
+    s.set_defaults(fn=cmd_reject)
+    s = sub.add_parser("budget", help="show the budget, or set it")
+    b = s.add_subparsers(dest="budget_cmd")
+    st = b.add_parser("set"); st.add_argument("--total", type=float, required=True); st.add_argument("--reason", required=True); st.add_argument("--by", default="cli-user")
+    s.set_defaults(fn=cmd_budget, budget_cmd=None)
+    s = sub.add_parser("migrate", help="import a local engagement into Postgres")
+    s.add_argument("--state-db", required=True, help="Postgres URL or env://NAME"); s.add_argument("--workspace-repo")
+    s.add_argument("--force", action="store_true"); s.set_defaults(fn=cmd_migrate)
+    s = sub.add_parser("login", help="sign in to a Control API with the device-code flow")
+    s.add_argument("url"); s.add_argument("--name"); s.set_defaults(fn=cmd_login)
+    s = sub.add_parser("logout", help="forget the stored sign-in token"); s.set_defaults(fn=cmd_logout)
+    s = sub.add_parser("context", help="list contexts, or select one")
+    c = s.add_subparsers(dest="context_cmd")
+    u = c.add_parser("use"); u.add_argument("name")
+    s.set_defaults(fn=cmd_context, context_cmd=None)
     return p
 
 

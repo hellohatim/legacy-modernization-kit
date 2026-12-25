@@ -13,6 +13,8 @@ deployment:                        # docs/14-hosting-and-deployment.md
   worker_dispatcher: k8s-job       # inline | local-worktree (local) | k8s-job | runner-queue (saas)
   parity_lab: k8s-pod              # local | k8s-pod (database + legacy app as sidecars of each check pod)
   workspace_repo: https://git.acme.internal/lmk/loan-origination-modernization.git   # self-hosted, saas
+  git_host: github                 # github (GitHub Enterprise) | gitlab | azure-devops
+  workspace_repo_token: env://LMK_GIT_TOKEN   # optional; omitted when the machine already has git credentials
   graph_store: kuzu-embedded       # sqlite-embedded | kuzu-embedded | neo4j
   vector_store: lancedb            # lancedb | sqlite-vec | none (optional)
   secret_resolver: vault           # env | vault

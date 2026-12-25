@@ -106,6 +106,21 @@ class Engine:
         sha = self.git.checkpoint(message)
         if sha:
             self.ledger.emit("decision", summary=f"checkpoint {sha}: {message}")
+            self._push_checkpoint()
+
+    def _push_checkpoint(self) -> None:
+        from .githost import GitHostError, make_git_host, workspace_remote
+        try:
+            url, token = workspace_remote(self.cfg)
+        except GitHostError as exc:
+            self.ledger.emit("decision", summary=f"workspace repo not pushed: {exc}")
+            return
+        if not url:
+            return
+        try:
+            self.git.push(make_git_host(self.cfg).authenticated_url(url, token))
+        except Exception as exc:  # noqa: BLE001 - a failed push must not undo a finished unit
+            self.ledger.emit("decision", summary=f"workspace repo push failed: {str(exc)[:180]}", needs_human=True)
 
     # ------------------------------------------------------------------ agents
     def _outputs_ok(self, spec: AgentSpec) -> list[str]:

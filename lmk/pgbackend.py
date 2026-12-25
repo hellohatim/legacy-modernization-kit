@@ -19,7 +19,7 @@ from psycopg.types.json import Jsonb
 from .backend import BackendError, WorkflowBackend, new_state
 from .util import pid_alive
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS lmk_schema (version int NOT NULL);
 CREATE TABLE IF NOT EXISTS engagements (
@@ -27,7 +27,28 @@ CREATE TABLE IF NOT EXISTS engagements (
     created timestamptz NOT NULL DEFAULT now(),
     updated timestamptz NOT NULL DEFAULT now(),
     stop_requested boolean NOT NULL DEFAULT false,
-    runner_host text, runner_pid integer, runner_beat timestamptz
+    runner_host text, runner_pid integer, runner_beat timestamptz,
+    lease_host text, lease_pid integer, lease_beat timestamptz,
+    budget jsonb NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    id bigserial PRIMARY KEY,
+    engagement text NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+    kind text NOT NULL,
+    payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+    status text NOT NULL DEFAULT 'queued',
+    claimed_host text, claimed_pid integer,
+    created timestamptz NOT NULL DEFAULT now(),
+    claimed_at timestamptz, finished_at timestamptz,
+    result jsonb, error text
+);
+CREATE INDEX IF NOT EXISTS jobs_queue ON jobs (engagement, status, id);
+CREATE TABLE IF NOT EXISTS approvals (
+    engagement text NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+    gate_id text NOT NULL,
+    seq bigserial,
+    data jsonb NOT NULL,
+    PRIMARY KEY (engagement, gate_id)
 );
 CREATE TABLE IF NOT EXISTS phases (
     engagement text NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
@@ -136,9 +157,20 @@ class PostgresBackend(WorkflowBackend):
                         conn.execute("INSERT INTO lmk_schema VALUES (%s)", (SCHEMA_VERSION,))
                     elif row[0] > SCHEMA_VERSION:
                         raise BackendError(f"the state database is at schema version {row[0]}, newer than this lmk ({SCHEMA_VERSION})")
+                    elif row[0] < SCHEMA_VERSION:
+                        self._migrate_schema(conn, int(row[0]))
+                        conn.execute("UPDATE lmk_schema SET version = %s", (SCHEMA_VERSION,))
             finally:
                 conn.close()
             _schema_ready.add(self.dsn)
+
+    @staticmethod
+    def _migrate_schema(conn: psycopg.Connection, from_version: int) -> None:
+        if from_version < 2:
+            conn.execute("ALTER TABLE engagements ADD COLUMN IF NOT EXISTS lease_host text")
+            conn.execute("ALTER TABLE engagements ADD COLUMN IF NOT EXISTS lease_pid integer")
+            conn.execute("ALTER TABLE engagements ADD COLUMN IF NOT EXISTS lease_beat timestamptz")
+            conn.execute("ALTER TABLE engagements ADD COLUMN IF NOT EXISTS budget jsonb NOT NULL DEFAULT '{}'::jsonb")
 
     def _touch(self, conn: psycopg.Connection) -> None:
         conn.execute("UPDATE engagements SET updated = now() WHERE id = %s", (self.engagement,))
@@ -246,3 +278,135 @@ class PostgresBackend(WorkflowBackend):
         self._beat = time.monotonic()
         self._conn().execute("UPDATE engagements SET runner_beat = now() WHERE id = %s AND runner_host = %s AND runner_pid = %s",
                              (self.engagement, self.host, os.getpid()))
+
+    # ----- lease (one orchestrator per engagement) ------------------------------------
+    def acquire_lease(self, ttl_s: float = 45) -> bool:
+        """Take the engagement lease if it is free, expired, or already ours. Returns False if another live holder has it."""
+        # A live lease is never taken, including by the same process: a second orchestrator in-process must also refuse.
+        row = self._conn().execute(
+            "UPDATE engagements SET lease_host = %s, lease_pid = %s, lease_beat = now() "
+            "WHERE id = %s AND (lease_pid IS NULL OR lease_beat IS NULL OR lease_beat < now() - (%s * interval '1 second')) "
+            "RETURNING lease_pid",
+            (self.host, os.getpid(), self.engagement, ttl_s)).fetchone()
+        return row is not None
+
+    def renew_lease(self) -> bool:
+        row = self._conn().execute(
+            "UPDATE engagements SET lease_beat = now() WHERE id = %s AND lease_host = %s AND lease_pid = %s RETURNING lease_pid",
+            (self.engagement, self.host, os.getpid())).fetchone()
+        return row is not None
+
+    def release_lease(self) -> None:
+        self._conn().execute(
+            "UPDATE engagements SET lease_host = NULL, lease_pid = NULL, lease_beat = NULL "
+            "WHERE id = %s AND lease_host = %s AND lease_pid = %s",
+            (self.engagement, self.host, os.getpid()))
+
+    def lease_holder(self, ttl_s: float = 45) -> dict | None:
+        host, pid, age = self._conn().execute(
+            "SELECT lease_host, lease_pid, extract(epoch FROM now() - lease_beat) FROM engagements WHERE id = %s",
+            (self.engagement,)).fetchone()
+        if pid is None or age is None or age >= ttl_s:
+            return None
+        return {"host": host, "pid": pid, "age_s": float(age)}
+
+    # ----- job queue ------------------------------------------------------------------
+    def enqueue(self, kind: str, payload: dict | None = None) -> int:
+        row = self._conn().execute(
+            "INSERT INTO jobs (engagement, kind, payload) VALUES (%s, %s, %s) RETURNING id",
+            (self.engagement, kind, Jsonb(payload or {}))).fetchone()
+        self._conn().execute("SELECT pg_notify('lmk_jobs', %s)", (self.engagement,))
+        return int(row[0])
+
+    def claim_job(self) -> dict | None:
+        """Take the oldest queued job. Concurrent claimers skip locked rows (FOR UPDATE SKIP LOCKED)."""
+        conn = self._conn()
+        with conn.transaction():
+            row = conn.execute(
+                "UPDATE jobs SET status = 'running', claimed_host = %s, claimed_pid = %s, claimed_at = now() "
+                "WHERE id = (SELECT id FROM jobs WHERE engagement = %s AND status = 'queued' "
+                "ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1) "
+                "RETURNING id, kind, payload, status",
+                (self.host, os.getpid(), self.engagement)).fetchone()
+        if not row:
+            return None
+        return {"id": int(row[0]), "kind": row[1], "payload": row[2], "status": row[3]}
+
+    def finish_job(self, job_id: int, result: dict | None = None, error: str | None = None) -> None:
+        self._conn().execute(
+            "UPDATE jobs SET status = %s, result = %s, error = %s, finished_at = now() WHERE id = %s AND engagement = %s",
+            ("failed" if error else "done", Jsonb(result) if result is not None else None, error, job_id, self.engagement))
+
+    def requeue_stale_jobs(self, ttl_s: float = 45) -> int:
+        """Jobs left 'running' by a dead orchestrator go back on the queue so a replacement can finish them."""
+        row = self._conn().execute(
+            "UPDATE jobs SET status = 'queued', claimed_host = NULL, claimed_pid = NULL, claimed_at = NULL "
+            "WHERE engagement = %s AND status = 'running' AND claimed_at < now() - (%s * interval '1 second') "
+            "RETURNING id",
+            (self.engagement, ttl_s)).fetchall()
+        return len(row)
+
+    def job(self, job_id: int) -> dict | None:
+        row = self._conn().execute(
+            "SELECT id, kind, payload, status, result, error FROM jobs WHERE engagement = %s AND id = %s",
+            (self.engagement, job_id)).fetchone()
+        if not row:
+            return None
+        return {"id": int(row[0]), "kind": row[1], "payload": row[2], "status": row[3], "result": row[4], "error": row[5]}
+
+    def queued_jobs(self) -> list[dict]:
+        rows = self._conn().execute(
+            "SELECT id, kind, payload, status FROM jobs WHERE engagement = %s AND status IN ('queued', 'running') ORDER BY id",
+            (self.engagement,)).fetchall()
+        return [{"id": int(r[0]), "kind": r[1], "payload": r[2], "status": r[3]} for r in rows]
+
+    # ----- approvals and budget -------------------------------------------------------
+    def list_approvals(self) -> list[dict]:
+        rows = self._conn().execute("SELECT data FROM approvals WHERE engagement = %s ORDER BY seq", (self.engagement,)).fetchall()
+        return [r[0] for r in rows]
+
+    def get_approval(self, gate_id: str) -> dict | None:
+        row = self._conn().execute("SELECT data FROM approvals WHERE engagement = %s AND gate_id = %s",
+                                   (self.engagement, gate_id)).fetchone()
+        return row[0] if row else None
+
+    def put_approval(self, gate_id: str, data: dict) -> dict:
+        self._conn().execute(
+            "INSERT INTO approvals (engagement, gate_id, data) VALUES (%s, %s, %s) "
+            "ON CONFLICT (engagement, gate_id) DO UPDATE SET data = EXCLUDED.data",
+            (self.engagement, gate_id, Jsonb(data)))
+        return data
+
+    def read_budget(self) -> dict:
+        row = self._conn().execute("SELECT budget FROM engagements WHERE id = %s", (self.engagement,)).fetchone()
+        return dict(row[0] or {})
+
+    def write_budget(self, data: dict) -> dict:
+        self._conn().execute("UPDATE engagements SET budget = %s WHERE id = %s", (Jsonb(data), self.engagement))
+        return data
+
+    def import_snapshot(self, state: dict, events: list[dict], approvals: list[dict] | None = None) -> None:
+        """Replace this engagement's progress with a local snapshot (used by `lmk migrate`)."""
+        conn = self._conn()
+        with conn.transaction():
+            conn.execute("DELETE FROM events WHERE engagement = %s", (self.engagement,))
+            conn.execute("DELETE FROM units WHERE engagement = %s", (self.engagement,))
+            conn.execute("DELETE FROM phases WHERE engagement = %s", (self.engagement,))
+            conn.execute("DELETE FROM counters WHERE engagement = %s", (self.engagement,))
+            conn.execute("DELETE FROM approvals WHERE engagement = %s", (self.engagement,))
+            for pid, data in (state.get("phases") or {}).items():
+                conn.execute("INSERT INTO phases (engagement, phase_id, data) VALUES (%s, %s, %s)",
+                             (self.engagement, pid, Jsonb(data)))
+            for pid, units in (state.get("units") or {}).items():
+                for uid, data in units.items():
+                    conn.execute("INSERT INTO units (engagement, phase_id, unit_id, data) VALUES (%s, %s, %s, %s)",
+                                 (self.engagement, pid, uid, Jsonb(data)))
+            for name, value in (state.get("counters") or {}).items():
+                conn.execute("INSERT INTO counters (engagement, name, value) VALUES (%s, %s, %s)",
+                             (self.engagement, name, int(value)))
+            for event in events:
+                conn.execute("INSERT INTO events (engagement, data) VALUES (%s, %s)", (self.engagement, Jsonb(event)))
+            for rec in approvals or []:
+                conn.execute("INSERT INTO approvals (engagement, gate_id, data) VALUES (%s, %s, %s)",
+                             (self.engagement, rec["id"], Jsonb(rec)))
+            self._touch(conn)
