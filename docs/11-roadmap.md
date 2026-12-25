@@ -42,5 +42,8 @@ These are the choices this design leaves open; the design works with any option.
 6. **Packaging** — CLI + MCP server + Cursor/Claude plugin bundle (skills, agents, commands). The CLI is
    also the human client for every role in self-hosted and SaaS mode, so it needs standalone binaries for
    SMEs and approvers ([17 §7](17-human-interfaces.md#7-distribution)).
-7. **Workspace repo hosting** — which git server holds engagement workspace repos in self-hosted mode
-   (GitHub Enterprise, GitLab, Azure DevOps, Gitea). Needed for M11b.
+7. **Workspace repo hosting** — *decided:* GitHub Enterprise is the first supported git server for engagement
+   workspace repos in self-hosted mode. Git operations (clone, push `tasks/<id>` branches, merge) use plain git
+   against `deployment.workspace_repo`; everything host-specific (credentials, creating the repo, opening a
+   review pull request, commit status) sits behind one small `GitHost` interface, so GitLab and Azure DevOps
+   are added as further implementations without touching the engine. Gitea serves local testing next to Keycloak.
