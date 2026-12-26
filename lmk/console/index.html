@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>LMK console</title>
+  <style>
+    body { font: 15px/1.4 system-ui, sans-serif; margin: 0; color: #1b1b1b; background: #f6f4ef; }
+    header { background: #1f3a34; color: white; padding: 14px 22px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    header button, nav button { background: #e7efe9; border: 0; padding: 6px 10px; cursor: pointer; }
+    nav { display: flex; gap: 6px; padding: 10px 22px 0; flex-wrap: wrap; }
+    main { padding: 18px 22px; display: grid; gap: 16px; }
+    section { background: white; padding: 14px 16px; border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; }
+    td, th { text-align: left; padding: 4px 6px; border-bottom: 1px solid #eee; }
+    .muted { color: #666; }
+    .hidden { display: none; }
+    pre { white-space: pre-wrap; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>LMK console</strong>
+    <span id="who" class="muted"></span>
+    <button onclick="load()">Refresh</button>
+    <button onclick="post('/run', {})">Run</button>
+    <button onclick="post('/stop', {})">Stop</button>
+    <button onclick="post('/pause', {})">Pause</button>
+    <button onclick="post('/resume', {})">Resume</button>
+    <button onclick="post('/harvest', {})">Harvest</button>
+    <button onclick="post('/csm/build', {})">Build CSM</button>
+    <button onclick="post('/stack/generate', {})">Generate React/NestJS</button>
+    <button onclick="post('/specs/render', {})">Render specs</button>
+    <button onclick="post('/ingest/datadog', {})">Ingest Datadog</button>
+  </header>
+  <nav>
+    <button onclick="show('ops')">Operations</button>
+    <button onclick="show('graph')">Evidence graph</button>
+    <button onclick="show('events')">Events</button>
+    <button onclick="show('doctor')">Doctor</button>
+  </nav>
+  <main>
+    <div id="ops">
+      <section><h2>Status</h2><div id="status" class="muted">Loading…</div></section>
+      <section><h2>Inbox</h2><table id="inbox"></table></section>
+      <section><h2>Parked units</h2><div id="units"></div></section>
+      <section><h2>Questions</h2><div id="questions"></div></section>
+      <section><h2>Approvals</h2><div id="approvals"></div></section>
+      <section><h2>Readiness</h2><div id="readiness"></div></section>
+      <section><h2>Budget</h2><div id="budget" class="muted"></div></section>
+      <section><h2>Search</h2>
+        <input id="q" placeholder="search specs and evidence">
+        <button onclick="doSearch()">Search</button>
+        <pre id="hits"></pre>
+      </section>
+    </div>
+    <section id="graph" class="hidden"><h2>Evidence graph</h2><pre id="graphBody"></pre></section>
+    <section id="events" class="hidden"><h2>Events</h2><pre id="eventBody"></pre></section>
+    <section id="doctor" class="hidden"><h2>Doctor</h2><pre id="doctorBody"></pre></section>
+  </main>
+  <script>
+    const params = new URLSearchParams(location.search);
+    let engagement = params.get("engagement") || "";
+    const token = localStorage.getItem("lmk-token") || "";
+    const headers = () => ({ "Authorization": token ? "Bearer " + token : "", "Content-Type": "application/json" });
+    async function api(path, opts) {
+      const r = await fetch("/v1/engagements/" + engagement + path, { headers: headers(), ...opts });
+      if (!r.ok) throw new Error(await r.text());
+      return r.json();
+    }
+    async function post(path, body) { await api(path, { method: "POST", body: JSON.stringify(body || {}) }); load(); }
+    function show(id) {
+      for (const s of ["ops", "graph", "events", "doctor"]) document.getElementById(s).classList.toggle("hidden", s !== id);
+    }
+    async function load() {
+      try {
+        const st = await api("/status");
+        document.getElementById("status").textContent =
+          st.engagement + " · runs " + st.runs_used + "/" + st.max_runs + " · " +
+          (st.paused ? "paused" : st.running ? "running" : "idle") +
+          " · producer " + ((st.runtimes && st.runtimes.producer) || "");
+        const inbox = await api("/inbox");
+        document.getElementById("inbox").innerHTML = "<tr><th>Kind</th><th>Id</th><th>Summary</th></tr>" +
+          inbox.items.map(i => `<tr><td>${i.kind}</td><td>${i.id}</td><td>${i.summary || ""}</td></tr>`).join("");
+        const units = await api("/units?parked=true");
+        document.getElementById("units").innerHTML = (units.units || []).map(u =>
+          `<p><b>${u.id}</b> ${u.phase} <button onclick="post('/units/${u.id}/resume', {})">Resume</button></p>`).join("") || "None";
+        const qs = await api("/questions");
+        document.getElementById("questions").innerHTML = qs.questions.map(q =>
+          `<p><b>${q.id}</b> ${q.question} ${q.answer ? "→ " + q.answer.option :
+            q.options.map(o => `<button onclick="answer('${q.id}','${o.id}')">${o.id}</button>`).join(" ")}</p>`).join("");
+        const ap = await api("/approvals");
+        document.getElementById("approvals").innerHTML = (ap.approvals || []).map(a =>
+          `<p><b>${a.id}</b> ${a.status} ${a.status === "pending" ?
+            `<button onclick="post('/approve/${a.id}', {comment:'console'})">Approve</button>
+             <button onclick="post('/reject/${a.id}', {reason:'console'})">Reject</button>` : ""}</p>`).join("") || "None";
+        const rd = await api("/readiness");
+        document.getElementById("readiness").innerHTML = (rd.items || []).map(i =>
+          `<p><b>${i.id}</b> ${i.status || ""} ${i.category || ""}</p>`).join("") || "None";
+        const bud = await api("/budget");
+        document.getElementById("budget").textContent = "runs " + bud.runs_used + "/" + bud.max_runs +
+          (bud.total_usd != null ? " · $" + bud.total_usd : "");
+        document.getElementById("graphBody").textContent = JSON.stringify(await api("/graph"), null, 2);
+        const ev = await api("/events");
+        document.getElementById("eventBody").textContent = (ev.events || []).slice(-40).map(e =>
+          `${e.ts} ${e.type} ${e.unit || ""} ${e.summary || ""}`).join("\n");
+        document.getElementById("doctorBody").textContent = JSON.stringify(await api("/doctor"), null, 2);
+      } catch (e) {
+        document.getElementById("status").textContent = String(e);
+      }
+    }
+    async function answer(id, option) { await post("/answer", { items: [{ id, option }] }); }
+    async function doSearch() {
+      const hits = await api("/search", { method: "POST", body: JSON.stringify({ query: document.getElementById("q").value }) });
+      document.getElementById("hits").textContent = (hits.hits || []).map(h => h.path + ": " + h.snippet).join("\n");
+    }
+    fetch("/v1/meta").then(r => r.json()).then(m => {
+      if (!engagement) { engagement = m.engagement; history.replaceState(null, "", "?engagement=" + engagement); }
+      document.getElementById("who").textContent = m.engagement;
+      load();
+    });
+  </script>
+</body>
+</html>

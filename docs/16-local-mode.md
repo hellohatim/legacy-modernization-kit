@@ -16,9 +16,11 @@ It implements the "local" column of [docs/14](14-hosting-and-deployment.md) and 
 
 | **P1b–P11** | Modernization of a configured slice to a configured target stack - see §7 | fixture-author, characterization-author, solution-architect, foundation/feature-builder, critic |
 
-Not in local mode yet (see the [roadmap](11-roadmap.md)): UI crawl, runtime/trace inputs, ticket/doc mining, UI (page) parity, mutating
-scenarios, shadow traffic and real deployments (P9 produces a readiness report only), P10 incident loop. The harvest targets
-**TypeScript + Next.js (App Router) + Prisma** today; other stacks need their own harvester (the LLM stages are stack-agnostic).
+Java Struts and legacy Angular harvest, the Datadog connector, CSM seed, and the React/NestJS scaffold
+are available; see [docs/18](18-e2e-java-angular.md). Still later (see the [roadmap](11-roadmap.md)): UI crawl,
+ticket/doc mining, UI (page) parity, mutating scenarios, shadow traffic and real deployments (P9 produces a readiness report only). P10 records each `incidents/INC-*.yaml` as a
+regression scenario and marks the linked feature stale. The harvest targets **TypeScript + Next.js (App Router) + Prisma** today;
+other stacks need their own harvester (the LLM stages are stack-agnostic).
 
 ## 1. Quick start
 

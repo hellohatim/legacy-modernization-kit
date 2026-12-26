@@ -30,7 +30,7 @@ eligible for phases that need nothing but the target repo and specs (P7), as in
 | Provider id | Runtime | Executes | Notes |
 |---|---|---|---|
 | `cursor-sdk` | Cursor SDK (`@cursor/sdk`, Python) | **Local** (on the worker) or **Cloud** (vendor VM) | One `run.stream()` consumer works for both. Known gaps in SDK 1.6.1: `EXPIRED` surfaces as `error` and `WAITING_FOR_BACKGROUND_WORK` is not streamed; the adapter polls `GET /v1/agents/{id}/runs/{runId}` for the raw status. |
-| `claude-agent-sdk` | Claude Agent SDK | Local (worker process) | Streams messages; runs wherever the worker runs. |
+| `claude-agent-sdk` | Claude Agent SDK (`claude-agent-sdk`) | Local (worker process) | Implemented: `query()` with `ClaudeAgentOptions(cwd, permission_mode=acceptEdits)`. Streams messages; runs wherever the worker runs. |
 | `openai-agents` | OpenAI Agents SDK | Local (worker process) | Streamed runs; in-process loop. |
 | `codex` | Codex CLI / SDK | Local; cloud tasks optional | Local mode behaves like the other local SDKs. |
 | `copilot-sdk` | **GitHub Copilot SDK** (Node, Python, Go, .NET, Java, Rust) | **Local**: drives the Copilot CLI in server mode over JSON-RPC | Technical preview. Supports custom tools, MCP, custom agents, skills, streaming, multi-turn sessions, model choice, and BYOK (bring your own key) so it can use a private endpoint. Needs a Copilot subscription unless BYOK. Treat as a first-class local runtime. |

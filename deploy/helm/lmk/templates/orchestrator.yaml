@@ -1,0 +1,31 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lmk-orchestrator
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: lmk-orchestrator }
+  template:
+    metadata:
+      labels: { app: lmk-orchestrator }
+    spec:
+      serviceAccountName: lmk-control
+      containers:
+        - name: orchestrator
+          image: {{ .Values.image.controlPlane }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["python", "-m", "lmk.orchestrator", "--workspace", "/workspace"]
+          env:
+            - name: LMK_STATE_DB
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.existingSecret }}
+                  key: {{ .Values.postgres.key }}
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+      volumes:
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: {{ .Values.workspace.claimName }}

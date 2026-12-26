@@ -19,7 +19,7 @@ from psycopg.types.json import Jsonb
 from .backend import BackendError, WorkflowBackend, new_state
 from .util import pid_alive
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS lmk_schema (version int NOT NULL);
 CREATE TABLE IF NOT EXISTS engagements (
@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS engagements (
     created timestamptz NOT NULL DEFAULT now(),
     updated timestamptz NOT NULL DEFAULT now(),
     stop_requested boolean NOT NULL DEFAULT false,
+    paused boolean NOT NULL DEFAULT false,
     runner_host text, runner_pid integer, runner_beat timestamptz,
     lease_host text, lease_pid integer, lease_beat timestamptz,
     budget jsonb NOT NULL DEFAULT '{}'::jsonb
@@ -171,6 +172,8 @@ class PostgresBackend(WorkflowBackend):
             conn.execute("ALTER TABLE engagements ADD COLUMN IF NOT EXISTS lease_pid integer")
             conn.execute("ALTER TABLE engagements ADD COLUMN IF NOT EXISTS lease_beat timestamptz")
             conn.execute("ALTER TABLE engagements ADD COLUMN IF NOT EXISTS budget jsonb NOT NULL DEFAULT '{}'::jsonb")
+        if from_version < 3:
+            conn.execute("ALTER TABLE engagements ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false")
 
     def _touch(self, conn: psycopg.Connection) -> None:
         conn.execute("UPDATE engagements SET updated = now() WHERE id = %s", (self.engagement,))
@@ -249,6 +252,15 @@ class PostgresBackend(WorkflowBackend):
 
     def clear_stop(self) -> None:
         self._conn().execute("UPDATE engagements SET stop_requested = false WHERE id = %s", (self.engagement,))
+
+    def pause_requested(self) -> bool:
+        return bool(self._conn().execute("SELECT paused FROM engagements WHERE id = %s", (self.engagement,)).fetchone()[0])
+
+    def request_pause(self) -> None:
+        self._conn().execute("UPDATE engagements SET paused = true WHERE id = %s", (self.engagement,))
+
+    def clear_pause(self) -> None:
+        self._conn().execute("UPDATE engagements SET paused = false WHERE id = %s", (self.engagement,))
 
     def runner(self) -> int | None:
         host, pid, age = self._conn().execute(

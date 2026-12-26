@@ -7,8 +7,8 @@ from typing import Callable
 
 from .engine import BudgetExhausted, Engine, Halt, RuntimeUnavailable, StopRequested, WaitingManual
 from .env import extend_tool_path
-from .phases import build, p0, p1, p1b, p2, p2e, p3, p4, p5, release
-from .phases.common import P0, P1, P1B, P2, P2E, P3, P4, P5, P6, P7, P8, P9, P11
+from .phases import build, p0, p1, p1b, p2, p2e, p3, p4, p5, p10, release
+from .phases.common import P0, P1, P1B, P2, P2E, P3, P4, P5, P6, P7, P8, P9, P10, P11
 from .util import truncate
 
 PHASES: list[tuple[str, Callable[[Engine], None], str]] = [
@@ -24,6 +24,7 @@ PHASES: list[tuple[str, Callable[[Engine], None], str]] = [
     (P7, build.run_p7, "Build: remaining endpoint groups (build/parity/review loops)"),
     (P8, release.run_p8, "Parity: final side-by-side replay, comparator mutation check, report"),
     (P9, release.run_p9, "Release readiness: go/no-go report (no deployment in local mode)"),
+    (P10, p10.run, "Operate: incidents become regression scenarios"),
     (P11, release.run_p11, "Retrospective: kit metrics and improvement candidates"),
 ]
 MODERNIZATION = {P1B, P2, P2E, P3, P5, P6, P7, P8, P9, P11}
@@ -57,6 +58,9 @@ def preflight(eng: Engine) -> list[str]:
 
 
 def run_pipeline(eng: Engine, until: str | None = None, only: str | None = None, echo: Callable[[str], None] = print) -> int:
+    if eng.backend.pause_requested():
+        echo("engagement is paused (`lmk resume` to continue)")
+        return EXIT["stopped"]
     eng.backend.clear_stop()
     selected = phase_ids()
     if only:
@@ -85,6 +89,7 @@ def run_pipeline(eng: Engine, until: str | None = None, only: str | None = None,
         eng.state.set_phase(pid, "running")
         eng.ledger.emit("phase.started", phase=pid, summary=desc)
         try:
+            eng.check_stop()
             fn(eng)
         except WaitingManual as exc:
             eng.state.set_phase(pid, "waiting", waiting_on=exc.prompt)
@@ -92,10 +97,15 @@ def run_pipeline(eng: Engine, until: str | None = None, only: str | None = None,
             echo(f"{pid}: waiting for a manual agent step. Run the prompt in {exc.prompt} with any agent, "
                  f"make sure it writes {', '.join(exc.outputs)}, then run `lmk run` again.")
             return EXIT["waiting"]
-        except StopRequested:
-            eng.state.set_phase(pid, "halted", reason="stop requested")
-            eng.ledger.emit("phase.halted", phase=pid, summary="stopped on request")
-            echo(f"{pid}: stopped on request (completed units are kept; `lmk run` resumes)")
+        except StopRequested as exc:
+            paused = "paused" in str(exc) or eng.backend.pause_requested()
+            reason = "paused" if paused else "stop requested"
+            eng.state.set_phase(pid, "halted", reason=reason)
+            eng.ledger.emit("phase.halted", phase=pid, summary=reason)
+            if paused:
+                echo(f"{pid}: paused (completed units are kept; `lmk resume` then `lmk run` continues)")
+            else:
+                echo(f"{pid}: stopped on request (completed units are kept; `lmk run` resumes)")
             return EXIT["stopped"]
         except BudgetExhausted as exc:
             eng.state.set_phase(pid, "halted", reason=str(exc))
@@ -117,6 +127,9 @@ def run_pipeline(eng: Engine, until: str | None = None, only: str | None = None,
             echo(f"{pid}: FAILED - {exc}")
             (eng.ws.lmk / "last-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
             return EXIT["failed"]
+        if eng.state.phase(pid).get("status") == "skipped":
+            echo(f"{pid}: skipped ({eng.state.phase(pid).get('reason', '')})")
+            continue
         eng.state.set_phase(pid, "done")
         eng.ledger.emit("phase.finished", phase=pid, summary=desc)
         eng.ledger.emit("gate.passed", phase=pid, summary=f"{pid} gate passed")

@@ -79,6 +79,15 @@ class WorkflowBackend(ABC):
         """Whether the active runner is a process on this machine (only then can it be killed from here)."""
         return True
 
+    def pause_requested(self) -> bool:
+        return False
+
+    def request_pause(self) -> None:
+        raise NotImplementedError
+
+    def clear_pause(self) -> None:
+        raise NotImplementedError
+
     def touch_runner(self) -> None:
         """Heartbeat of the active runner, called often and cheap; only shared backends need it (a process on another
         machine cannot be checked for liveness, so it counts as alive while its heartbeat is recent)."""
@@ -288,6 +297,18 @@ class FileBackend(WorkflowBackend):
     def clear_stop(self) -> None:
         try:
             self._stop_file.unlink()
+        except FileNotFoundError:
+            pass
+
+    def pause_requested(self) -> bool:
+        return (self.ws.lmk / "PAUSE").exists()
+
+    def request_pause(self) -> None:
+        (self.ws.lmk / "PAUSE").write_text("paused\n", encoding="utf-8")
+
+    def clear_pause(self) -> None:
+        try:
+            (self.ws.lmk / "PAUSE").unlink()
         except FileNotFoundError:
             pass
 

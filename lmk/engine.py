@@ -78,9 +78,12 @@ class Engine:
         self.state = State(self.backend)
         self.engagement = self.cfg.get("engagement.name", "engagement")
         self.ledger = Ledger(self.backend, self.engagement)
+        self.ledger.on_needs_human = self._notify_needs_human
         self.registry = registry or default_registry()
         self.git = WorkspaceGit(ws.root)
         self.dispatcher = dispatcher or make_dispatcher(self.cfg, ws, self.git)
+        if hasattr(self.dispatcher, "bind"):
+            self.dispatcher.bind(self)
         self.resolver = EvidenceResolver(ws, self.cfg.get("discovery.max_evidence_range_lines", 80))
         self._active: dict[str, list[str]] = {}
         self._active_lock = threading.Lock()
@@ -90,6 +93,13 @@ class Engine:
         self.backend.touch_runner()
         if self.backend.stop_requested():
             raise StopRequested("stop requested")
+        if self.backend.pause_requested():
+            raise StopRequested("paused")
+
+    def _notify_needs_human(self, event: dict) -> None:
+        from .notify import emit
+        emit(self, event.get("summary") or event.get("type") or "needs a person",
+             type=event.get("type"), phase=event.get("phase"), unit=event.get("unit"))
 
     def adapter_for(self, kind: str) -> tuple[str, Adapter]:
         key = "critic_provider" if kind == "critic" else "provider"
@@ -187,7 +197,18 @@ class Engine:
                 self._active[run_id] = list(spec.outputs)
             try:
                 emit("run.status", status="running")
-                task = self.dispatcher.run(Task(id=run_id, phase=spec.phase, unit=spec.unit, allowed=list(spec.outputs)), work)
+                payload = {"workspace": str(self.ws.root), "run_id": run_id, "role": spec.role, "kind": spec.kind,
+                           "phase": spec.phase, "unit": spec.unit, "prompt_path": str(prompt_path),
+                           "prompt": prompt_path.read_text(encoding="utf-8"),
+                           "run_dir": str(run_dir), "provider": provider, "model": self.model_for(provider, spec.kind),
+                           "round": spec.round, "timeout_s": int(self.cfg.get("agent_runtime.timeout_s", 1800)),
+                           "stall_s": int(self.cfg.get("agent_runtime.stall_timeout_s", 600)),
+                           "effort": (self.cfg.get("agent_runtime.effort", {}) or {}).get(f"{provider}:{spec.kind}")
+                           or (self.cfg.get("agent_runtime.effort", {}) or {}).get(provider),
+                           "allow_commands": list(spec.allow_commands), "env": extra_env,
+                           "writable_dirs": [str(p) for p in writable]}
+                task = self.dispatcher.run(Task(id=run_id, phase=spec.phase, unit=spec.unit, allowed=list(spec.outputs),
+                                                payload=payload), work)
             finally:
                 with self._active_lock:
                     self._active.pop(run_id, None)

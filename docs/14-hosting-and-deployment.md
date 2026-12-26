@@ -288,8 +288,8 @@ CLI uses `lmk login`, `lmk context use`, and the same commands as local mode. Fo
 
 Status: the `postgres` backend is built (`lmk/pgbackend.py`) and passes the same backend contract tests and the
 same fixture pipeline as the file backend. Select it with `deployment.workflow_backend: postgres` and
-`deployment.state_db` (a connection URL, or `env://NAME` to read it from the environment; `vault://` follows with
-the vault integration) and install the driver with `pip install "lmk[postgres]"`. Tables: `engagements` (one row per
+`deployment.state_db` (a connection URL, or `env://NAME` / `vault://mount/path#key`) and install the driver with
+`pip install "lmk[postgres]"`. Tables: `engagements` (one row per
 engagement, carrying the stop request and the active runner's host, process id and heartbeat), `phases`, `units`,
 `counters` and `events`. Each change is one atomic statement that merges JSON, so concurrent writers never overwrite
 each other. Locks are advisory locks held on their own connection, so a crashed process cannot leave one behind. A
@@ -301,7 +301,7 @@ The orchestrator service (`python -m lmk.orchestrator --workspace <dir>`) holds 
 refuses to start while the lease is live. `lmk run` on a Postgres engagement enqueues a `jobs` row; the
 orchestrator claims it with `FOR UPDATE SKIP LOCKED` and runs the pipeline. If no orchestrator is up, `lmk run`
 starts one that exits after a short idle period. Jobs left running by a dead orchestrator are requeued when the
-replacement takes the lease. Schema version 2 adds the lease columns, `jobs` and `approvals`.
+replacement takes the lease. Schema version 3 adds the lease columns, `jobs`, `approvals` and `paused`.
 
 ### 11.2 One orchestrator per engagement
 
@@ -331,9 +331,12 @@ Budgets, concurrency and stop requests stay with the orchestrator: the dispatche
 Build caches (Cargo `target/`, `node_modules`) are not in git, so each worktree or pod shares a cache directory
 (local) or cache volume (Kubernetes) per engagement instead of building from scratch.
 
-Status in local mode: agent runs go through the dispatcher. Checks reach the database and the apps only through
-the `ParityLab` interface (`local` today) but still run in the workspace; they become dispatched tasks together
-with `k8s-pod` (M11c). `worker_dispatcher: local-worktree` starts each run from a
+Status: agent runs go through the dispatcher. `k8s-job` with `deployment.k8s_mode: local` runs `lmk.worker` on this
+machine (tests and a laptop standing in for a cluster). Cluster mode pushes the starting commit, creates a Job that
+clones the workspace repo, and merges `tasks/<id>`. `k8s-pod` uses sidecar URLs in `deployment.lab` when
+`k8s_mode: cluster`, and the local processes otherwise. Images, the Helm chart, the Terraform module and the worker
+egress NetworkPolicy live under `images/` and `deploy/`. A live-cluster P1–P8 run still needs a reachable cluster.
+`worker_dispatcher: local-worktree` starts each run from a
 snapshot commit of the working tree, so a run sees files the engine has not committed yet, without moving the
 workspace branch. Agents get `CARGO_TARGET_DIR` pointing at `.lmk/cache/cargo-target/`, made writable for them
 with `--add-dir`. Files the workspace ignores (`env/`, `.lmk/env/`, build output) do not come back from a

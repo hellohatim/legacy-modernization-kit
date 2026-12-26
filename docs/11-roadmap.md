@@ -22,8 +22,11 @@ Build the kit in increments, each usable on its own and validated against the be
 
 > **Status:** [local mode](16-local-mode.md) runs a full slice of the pipeline today for a configured part of a TypeScript/Next.js/Prisma
 > app: P0 intake, P1 discovery, P1b readiness, P2 characterization, P2e browser flows, P3 design, P4 question pack, P5 plan, P6–P7
-> parity-driven builds, P8 parity, P9 release-readiness report and P11 retrospective, with critique loops, driving the Copilot, Codex and
-> Claude CLIs. Open: other tech packs and evidence sources, golden scenarios that change data, Excel packs, P10, real releases, and M11.
+> parity-driven builds, P8 parity, P9 release-readiness report, P10 incident-to-scenario, and P11 retrospective, with critique loops,
+> driving the Copilot, Codex and Claude CLIs. M11a–M11d are in the `self-hosted` branch: operations layer, Postgres, Control API,
+> remote CLI, `k8s-job` (local stand-in and cluster Jobs), `k8s-pod`, console, Helm, Terraform, `vault://`, notifications, Spec Kit
+> render, search index and MCP query tools. Open: other tech packs and evidence sources, golden scenarios that change data, Excel
+> packs, real releases, and a live-cluster P1–P8 run (no cluster was reachable while this was built).
 
 ## Open decisions for the kit owner
 

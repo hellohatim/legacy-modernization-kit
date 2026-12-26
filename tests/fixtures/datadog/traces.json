@@ -1,0 +1,4 @@
+[
+  {"trace_id": "t-1", "service": "loan-web", "route": "/loans", "duration_ms": 42},
+  {"trace_id": "t-2", "service": "loan-web", "route": "/api/v1/loans", "duration_ms": 18}
+]

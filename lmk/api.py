@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import __version__, ops
@@ -44,8 +44,17 @@ class BudgetBody(BaseModel):
 
 
 class RetryBody(BaseModel):
-    phase: str
+    phase: str | None = None
     unit: str | None = None
+
+
+class SearchBody(BaseModel):
+    query: str
+
+
+class ProvideBody(BaseModel):
+    fields: dict = Field(default_factory=dict)
+    from_vault: str | None = None
 
 
 class Server:
@@ -102,6 +111,10 @@ def create_app(workspace: str | Path, service_tokens: dict[str, list[str]] | Non
     @app.get("/health")
     def health() -> dict:
         return {"ok": True, "version": __version__, "api": API_VERSION}
+
+    @app.get("/")
+    def console() -> FileResponse:
+        return FileResponse(Path(__file__).resolve().parent / "console" / "index.html")
 
     @app.get("/v1/meta")
     def meta() -> dict:
@@ -221,6 +234,122 @@ def create_app(workspace: str | Path, service_tokens: dict[str, list[str]] | Non
             return ops.reject(server.ws, gate_id, body.reason or body.comment, user.get("email") or user["id"], role, "api")
         except OpError as exc:
             raise HTTPException(400 if exc.code == 2 else 409, str(exc)) from exc
+
+    @app.post(prefix + "/pause")
+    def pause(engagement: str, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("pause", user, ops.pause, server.ws)
+
+    @app.post(prefix + "/resume")
+    def resume(engagement: str, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("resume", user, ops.resume, server.ws)
+
+    @app.get(prefix + "/units")
+    def units(engagement: str, parked: bool = False, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("units", user, ops.units, server.ws, parked)
+
+    @app.post(prefix + "/units/{unit_id}/resume")
+    def unit_resume(engagement: str, unit_id: str, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("unit_resume", user, ops.unit_resume, server.ws, unit_id)
+
+    @app.post(prefix + "/units/{unit_id}/skip")
+    def unit_skip(engagement: str, unit_id: str, body: DecideBody, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("unit_skip", user, ops.unit_skip, server.ws, unit_id, body.reason or body.comment)
+
+    @app.post(prefix + "/phases/{phase}/resume")
+    def phase_resume(engagement: str, phase: str, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("phase_resume", user, ops.phase_resume, server.ws, phase)
+
+    @app.post(prefix + "/release")
+    def release(engagement: str, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("release", user, ops.release, server.ws, 1, user.get("email") or user["id"])
+
+    @app.get(prefix + "/notify")
+    def notify_get(engagement: str, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("notify_prefs", user, ops.notify_prefs, server.ws)
+
+    @app.post(prefix + "/search")
+    def search(engagement: str, body: SearchBody, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("search", user, ops.search, server.ws, body.query)
+
+    @app.get(prefix + "/readiness")
+    def readiness(engagement: str, mine: bool = False, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("readiness", user, ops.readiness, server.ws, mine, user["roles"])
+
+    @app.post(prefix + "/readiness/{item_id}")
+    def readiness_provide(engagement: str, item_id: str, body: ProvideBody, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("readiness_provide", user, ops.readiness_provide, server.ws, item_id, body.fields,
+                    body.from_vault, user.get("email") or user["id"])
+
+    @app.post(prefix + "/readiness-verify")
+    def readiness_verify(engagement: str, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("readiness_verify", user, ops.readiness_verify, server.ws)
+
+    @app.post(prefix + "/specs/render")
+    def specs_render(engagement: str, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("specs_render", user, ops.specs_render, server.ws)
+
+    @app.post(prefix + "/cancel/{run_id}")
+    def cancel(engagement: str, run_id: str, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("cancel", user, ops.cancel, server.ws, run_id)
+
+    @app.post(prefix + "/rerun/{unit_id}")
+    def rerun(engagement: str, unit_id: str, body: RetryBody, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("rerun", user, ops.rerun, server.ws, unit_id, body.phase)
+
+    @app.get(prefix + "/graph")
+    def graph(engagement: str, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("graph", user, ops.graph_summary, server.ws)
+
+    @app.get(prefix + "/graph/node")
+    def graph_node(engagement: str, id: str, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("graph_node", user, ops.graph_node, server.ws, id)
+
+    @app.post(prefix + "/harvest")
+    def harvest(engagement: str, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("harvest", user, ops.harvest, server.ws)
+
+    @app.post(prefix + "/ingest/{kind}")
+    def ingest(engagement: str, kind: str, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("ingest", user, ops.ingest, server.ws, kind)
+
+    @app.post(prefix + "/csm/build")
+    def csm_build(engagement: str, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("csm_build", user, ops.csm_build, server.ws)
+
+    @app.post(prefix + "/stack/generate")
+    def stack_generate(engagement: str, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("stack_generate", user, ops.stack_generate, server.ws)
+
+    @app.post(prefix + "/parity/{group}")
+    def parity_replay(engagement: str, group: str, legacy: str, target: str, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("parity_replay", user, ops.parity_replay, server.ws, group, legacy, target)
+
+    @app.get(prefix + "/doctor")
+    def doctor(engagement: str, user: dict = Depends(principal)) -> dict:
+        check_engagement(engagement)
+        return call("doctor", user, ops.doctor, server.ws)
 
     @app.get(prefix + "/budget")
     def budget(engagement: str, user: dict = Depends(principal)) -> dict:

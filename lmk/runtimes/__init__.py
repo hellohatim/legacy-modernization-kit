@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from .base import Adapter, Emit, RunRequest, RunResult
 from .cli_runtimes import ClaudeAdapter, CodexAdapter, CopilotAdapter
+from .sdk_runtimes import ClaudeAgentSdkAdapter, CopilotSdkAdapter
 
 
 class ManualAdapter(Adapter):
@@ -19,8 +20,10 @@ class ManualAdapter(Adapter):
 
 
 def default_registry() -> dict[str, Adapter]:
-    return {a.name: a for a in (CopilotAdapter(), CodexAdapter(), ClaudeAdapter(), ManualAdapter())}
+    return {a.name: a for a in (CopilotAdapter(), CodexAdapter(), ClaudeAdapter(), ManualAdapter(),
+                                ClaudeAgentSdkAdapter(), CopilotSdkAdapter())}
 
 
 __all__ = ["Adapter", "Emit", "RunRequest", "RunResult", "default_registry",
-           "CopilotAdapter", "CodexAdapter", "ClaudeAdapter", "ManualAdapter"]
+           "CopilotAdapter", "CodexAdapter", "ClaudeAdapter", "ManualAdapter",
+           "ClaudeAgentSdkAdapter", "CopilotSdkAdapter"]

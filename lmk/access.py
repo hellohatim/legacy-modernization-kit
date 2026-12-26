@@ -13,10 +13,24 @@ OPERATION_ROLES: dict[str, tuple[str, ...]] = {
     "answer": SME + ("delivery-engineer",),
     "approve": APPROVER, "reject": APPROVER,
     "budget_set": ("approver:budget",),
+    "pause": ("delivery-engineer",), "resume": ("delivery-engineer",), "units": READ,
+    "unit_resume": ("delivery-engineer",), "unit_skip": ("delivery-engineer",), "phase_resume": ("delivery-engineer",),
+    "release": ("delivery-engineer",), "notify_prefs": READ, "specs_render": ("delivery-engineer",),
+    "search": READ, "readiness": READ + ("environment-owner",),
+    "readiness_provide": ("environment-owner", "delivery-engineer"),
+    "readiness_verify": READ,
+    "question_show": READ, "question_assign": ("delivery-engineer",),
+    "pack_send": ("delivery-engineer",), "pack_deadline": ("delivery-engineer",),
+    "pack_status": READ, "pack_export": READ,
+    "approval_show": READ, "cancel": ("delivery-engineer",), "rerun": ("delivery-engineer",),
+    "incident_file": ("delivery-engineer",),
     "run": ("delivery-engineer",), "stop": ("delivery-engineer",), "retry": ("delivery-engineer",),
     "reopen": ("delivery-engineer",), "doctor_smoke": ("delivery-engineer",),
     "e2e_prod_setup": ("delivery-engineer",), "e2e_run": ("delivery-engineer",), "env": ("delivery-engineer",),
     "migrate": ("delivery-engineer",), "init": ("delivery-engineer",),
+    "graph": READ, "graph_node": READ, "harvest": ("delivery-engineer",),
+    "ingest": ("delivery-engineer",), "csm_build": ("delivery-engineer",),
+    "stack_generate": ("delivery-engineer",), "parity_replay": ("delivery-engineer",),
 }
 
 
@@ -46,7 +60,8 @@ def require(operation: str, roles: list[str], service_scopes: list[str] | None =
     if service_scopes is not None:
         if operation in ("answer", "approve", "reject", "budget_set"):
             raise AccessError("this action needs a named person; service tokens cannot answer or approve")
-        need = "run" if operation in ("run", "stop", "retry", "reopen") else "read"
+        need = "run" if operation in ("run", "stop", "retry", "reopen", "pause", "resume", "cancel",
+                                      "unit_resume", "unit_skip", "phase_resume", "rerun", "release") else "read"
         if need not in service_scopes and "read" not in service_scopes:
             raise AccessError(f"service token lacks the {need} scope")
         if need == "run" and "run" not in service_scopes:

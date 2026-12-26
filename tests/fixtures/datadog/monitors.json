@@ -1,0 +1,3 @@
+[
+  {"id": 101, "name": "loan-web error rate", "tags": ["service:loan-web"], "query": "avg:trace.errors{service:loan-web}"}
+]

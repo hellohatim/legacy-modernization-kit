@@ -120,9 +120,14 @@ def step_harvest(eng: Engine, repos: list[str]) -> None:
         return
     eng.unit_started(P1, "harvest")
     summaries = [build_graph(r, eng.ws.source_dir(r), graph_path(eng.ws, r)) for r in repos]
+    from ..graphstore import attach_datadog
+    from ..csm import seed_inventory
+    obs = attach_datadog(eng.ws)
+    seed_inventory(eng.ws, repos)
     write_digest(eng, repos)
     n = sum(s["entry_points"] for s in summaries)
-    eng.unit_done(P1, "harvest", summary=f"{n} entry points, {sum(s['entities'] for s in summaries)} entities harvested deterministically",
+    extra = f"; Datadog graph attached ({obs.get('traces', 0)} traces)" if obs.get("attached") else ""
+    eng.unit_done(P1, "harvest", summary=f"{n} entry points, {sum(s['entities'] for s in summaries)} entities harvested deterministically{extra}",
                   entry_points=n)
     eng.checkpoint("P1 harvest: entry points, entities, guards, import graph")
 

@@ -15,6 +15,7 @@ P0, P1, P4 = "P0-intake", "P1-discovery", "P4-question-pack"
 P1B, P2, P3, P5 = "P1b-readiness", "P2-characterization", "P3-design", "P5-plan"
 P2E = "P2e-flows"
 P6, P7, P8, P9, P11 = "P6-foundation", "P7-build", "P8-parity", "P9-release", "P11-retrospective"
+P10 = "P10-operate"
 INVENTORY = "model/feature-inventory.yaml"
 SME_WEIGHT_DEFAULT = 0.9
 

@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lmk-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: lmk-api }
+  template:
+    metadata:
+      labels: { app: lmk-api }
+    spec:
+      serviceAccountName: lmk-control
+      containers:
+        - name: api
+          image: {{ .Values.image.controlPlane }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["python", "-m", "lmk.api", "--host", "0.0.0.0", "--port", "8080", "--workspace", "/workspace"]
+          env:
+            - name: LMK_STATE_DB
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.existingSecret }}
+                  key: {{ .Values.postgres.key }}
+          ports:
+            - containerPort: 8080
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+      volumes:
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: {{ .Values.workspace.claimName }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: lmk-api
+spec:
+  selector: { app: lmk-api }
+  ports:
+    - port: 80
+      targetPort: 8080

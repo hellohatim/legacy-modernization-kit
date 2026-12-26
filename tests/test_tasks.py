@@ -98,8 +98,8 @@ class DispatcherSelection(unittest.TestCase):
             ws = make_workspace(Path(tmp), fixture_app.build(Path(tmp) / "app"))
             eng = engine(ws, FakeAdapter())
             self.assertIsInstance(eng.dispatcher, InlineDispatcher)
-            with self.assertRaisesRegex(BackendError, "M11c"):
-                make_dispatcher(Config({"deployment": {"worker_dispatcher": "k8s-job"}}), ws, eng.git)
+            with self.assertRaisesRegex(BackendError, "runner-queue"):
+                make_dispatcher(Config({"deployment": {"worker_dispatcher": "runner-queue"}}), ws, eng.git)
 
     def test_parity_lab_selection(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -107,8 +107,7 @@ class DispatcherSelection(unittest.TestCase):
             eng = engine(ws, FakeAdapter())
             self.assertIsInstance(make_lab(eng), LocalLab)
             eng.cfg.raw["deployment"]["parity_lab"] = "k8s-pod"
-            with self.assertRaisesRegex(EnvError, "M11c"):
-                make_lab(eng)
+            self.assertEqual(make_lab(eng).name, "k8s-pod")
 
     def test_runtimes_get_the_shared_cache_as_writable(self):
         req = RunRequest("RUN-1", "r", "p", "u", Path("p.md"), Path("."), Path("."), writable_dirs=[Path("/cache")])

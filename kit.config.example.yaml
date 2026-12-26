@@ -9,9 +9,16 @@ engagement:
 deployment:                        # docs/14-hosting-and-deployment.md
   mode: self-hosted                # local | self-hosted | saas
   workflow_backend: postgres       # git-local (local) | postgres (self-hosted, saas)
-  state_db: env://LMK_STATE_DB     # postgres backend only: connection URL or a reference to it (env://NAME now, vault://... later)
+  state_db: env://LMK_STATE_DB     # postgres backend only: connection URL, env://NAME, or vault://mount/path#key
   worker_dispatcher: k8s-job       # inline | local-worktree (local) | k8s-job | runner-queue (saas)
+  k8s_mode: cluster                # cluster | local (run the worker on this machine)
+  worker_image: lmk-worker:local
+  k8s_namespace: lmk
   parity_lab: k8s-pod              # local | k8s-pod (database + legacy app as sidecars of each check pod)
+  lab:                             # k8s-pod cluster mode: URLs the check pod already has
+    db_url: postgresql://lmk@127.0.0.1:5432/lmk
+    legacy_url: http://127.0.0.1:3200
+    target_url: http://127.0.0.1:3201
   workspace_repo: https://git.acme.internal/lmk/loan-origination-modernization.git   # self-hosted, saas
   git_host: github                 # github (GitHub Enterprise) | gitlab | azure-devops
   workspace_repo_token: env://LMK_GIT_TOKEN   # optional; omitted when the machine already has git credentials

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import copy
-import os
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +12,7 @@ DEFAULTS: dict[str, Any] = {
     "deployment": {"mode": "local", "workflow_backend": "git-local", "worker_dispatcher": "inline", "parity_lab": "local",
                    "graph_store": "sqlite-embedded", "vector_store": "none", "secret_resolver": "env"},
     "agent_runtime": {
-        "provider": "copilot",            # copilot | codex | claude | manual
+        "provider": "copilot",            # copilot | copilot-sdk | claude | claude-agent-sdk | codex | manual
         "critic_provider": "codex",       # a different model family from `provider` where possible
         "models": {},                      # optional per-provider model names; omitted = CLI default
         "max_parallel_agents": 3,
@@ -22,7 +21,7 @@ DEFAULTS: dict[str, Any] = {
         "retries": 1,
         "max_agent_runs": 400,
     },
-    "sources": {"repos": [], "llm_data_policy": {"code": "allowed"}},
+    "sources": {"repos": [], "observability": [], "llm_data_policy": {"code": "allowed"}},
     "scope": {"exclude_paths": []},
     "discovery": {
         "snapshot": "head",               # head (committed, pinned commit) | working-tree
@@ -98,12 +97,11 @@ class Config:
 
 
 def resolve_ref(value: str) -> str:
-    """Resolve `env://NAME` references. Other schemes (vault://) are not available in local mode."""
-    if isinstance(value, str) and value.startswith("env://"):
-        name = value[len("env://"):]
-        if name not in os.environ:
-            raise KeyError(f"environment variable {name} is not set")
-        return os.environ[name]
-    if isinstance(value, str) and value.startswith("vault://"):
-        raise KeyError("vault:// references are not supported in local mode; use env://")
+    """Resolve `env://NAME` and `vault://mount/path#key` references."""
+    if isinstance(value, str) and value.startswith(("env://", "vault://")):
+        from .secret_refs import SecretError, resolve_secret
+        try:
+            return resolve_secret(value) or ""
+        except SecretError as exc:
+            raise KeyError(str(exc)) from exc
     return value

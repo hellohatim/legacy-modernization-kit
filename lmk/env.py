@@ -381,7 +381,8 @@ def make_lab(eng) -> ParityLab:
     if kind == "local":
         return LocalLab(eng)
     if kind == "k8s-pod":
-        raise EnvError("deployment.parity_lab: k8s-pod is not available yet (roadmap M11c); use local")
+        from .k8s import PodLab
+        return PodLab(eng)
     raise EnvError(f"unknown deployment.parity_lab '{kind}' (local | k8s-pod)")
 
 

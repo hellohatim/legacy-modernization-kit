@@ -26,6 +26,7 @@ class Task:
     unit: str
     allowed: list[str]              # paths the task may write: files, or directories ending with '/'
     kind: str = "agent"
+    payload: dict | None = None     # serialised worker inputs (k8s-job)
 
 
 @dataclass
@@ -135,6 +136,9 @@ def make_dispatcher(cfg, ws: Workspace, git: WorkspaceGit) -> WorkerDispatcher:
         return InlineDispatcher(ws, git)
     if kind == "local-worktree":
         return WorktreeDispatcher(ws, git)
-    if kind in ("k8s-job", "runner-queue"):
-        raise BackendError(f"deployment.worker_dispatcher: {kind} is not available yet (roadmap M11c); use inline or local-worktree")
+    if kind == "k8s-job":
+        from .k8s import K8sJobDispatcher
+        return K8sJobDispatcher(ws, git, cfg)
+    if kind == "runner-queue":
+        raise BackendError("deployment.worker_dispatcher: runner-queue is the SaaS runner (not used in self-hosted); use k8s-job")
     raise BackendError(f"unknown deployment.worker_dispatcher '{kind}' (inline | local-worktree | k8s-job | runner-queue)")

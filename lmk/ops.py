@@ -53,7 +53,7 @@ deployment:
   # worker_dispatcher: local-worktree   # run each agent in its own git worktree (default: inline, in the workspace)
 
 agent_runtime:
-  provider: {provider}            # producer agents: copilot | codex | claude | manual
+  provider: {provider}            # producer: copilot | copilot-sdk | claude | claude-agent-sdk | codex | manual
   critic_provider: {critic}       # independent critic: use a different model family than the producer
   max_parallel_agents: 3
   timeout_s: 1800
@@ -215,6 +215,8 @@ def start_run(ws: Workspace, until: str | None = None, only: str | None = None) 
         if token:
             _phase(token)
     backend = _backend(ws)
+    if backend.pause_requested():
+        raise OpError("the engagement is paused; `lmk resume` first", 2)
     if backend.name == "postgres":
         return _enqueue_run(ws, backend, until, only)
     cmd = [sys.executable, "-m", "lmk", "--workspace", str(ws.root), "run", "--foreground"]
@@ -321,6 +323,7 @@ def status(ws: Workspace) -> dict:
             "runtimes": {"producer": eng.cfg.get("agent_runtime.provider"), "critic": eng.cfg.get("agent_runtime.critic_provider")},
             "runs_used": data["counters"].get("runs", 0), "max_runs": eng.cfg.get("agent_runtime.max_agent_runs"),
             "phases": phases, "active_runs": active, "state": data,
+            "paused": eng.backend.pause_requested(),
             "needs_attention": [e for e in events[last_start:] if e.get("needs_human")][-5:],  # only since the latest (re)start
             "recent_events": events[-8:]}
 
@@ -352,11 +355,7 @@ def logs(ws: Workspace, run_id: str | None = None, lines: int = 30) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------- questions
-@operation("questions")
-def questions(ws: Workspace) -> dict:
-    from .questions import load_final
-    return {"questions": load_final(_engine(ws))["questions"], "pack": str(ws.root / "questions" / "packs" / "pack-001.md")}
-
+# `questions` and `approvals` are registered later; aliases keep the old call sites working.
 
 @operation("answer")
 def answer(ws: Workspace, items: list[dict], by: str = "cli-user") -> dict:
@@ -568,10 +567,6 @@ def show(ws: Workspace, artifact_id: str) -> dict:
     raise OpError(f"nothing named {aid}", 2)
 
 
-@operation("approvals")
-def approvals(ws: Workspace) -> dict:
-    from .approvals import list_approvals
-    return {"approvals": list_approvals(_engine(ws))}
 
 
 def _decide(ws: Workspace, gate_id: str, status: str, by: str, comment: str, role: str | None, channel: str) -> dict:
@@ -687,3 +682,355 @@ def migrate(ws: Workspace, state_db: str, workspace_repo: str | None = None, for
         pushed = True
     return {"engagement": engagement, "events": len(src.read_events()), "phases": len(src.read_state().get("phases") or {}),
             "approvals": len(approvals), "pushed": pushed, "state_db": state_db}
+
+
+@operation("pause")
+def pause(ws: Workspace) -> dict:
+    eng = _engine(ws)
+    eng.backend.request_pause()
+    eng.backend.request_stop()
+    from .notify import emit
+    emit(eng, "engagement paused")
+    return {"paused": True}
+
+
+@operation("resume")
+def resume(ws: Workspace) -> dict:
+    eng = _engine(ws)
+    eng.backend.clear_pause()
+    eng.backend.clear_stop()
+    return {"paused": False}
+
+
+@operation("units")
+def units(ws: Workspace, parked: bool = False) -> dict:
+    eng = _engine(ws)
+    out = []
+    for pid, _, _ in PHASES:
+        for uid, u in eng.state.units(pid).items():
+            if parked and u.get("status") != "parked":
+                continue
+            out.append({"phase": pid, "id": uid, "status": u.get("status"), "summary": u.get("summary")})
+    return {"units": out}
+
+
+@operation("unit_resume")
+def unit_resume(ws: Workspace, unit: str) -> dict:
+    eng = _engine(ws)
+    for pid, _, _ in PHASES:
+        if unit in eng.state.units(pid):
+            eng.state.set_unit(pid, unit, "pending")
+            eng.state.set_phase(pid, "pending")
+            return {"phase": pid, "unit": unit, "status": "pending"}
+    raise OpError(f"unknown unit {unit}", 2)
+
+
+@operation("unit_skip")
+def unit_skip(ws: Workspace, unit: str, reason: str) -> dict:
+    if not reason.strip():
+        raise OpError("skip needs a reason", 2)
+    eng = _engine(ws)
+    for pid, _, _ in PHASES:
+        if unit in eng.state.units(pid):
+            eng.state.set_unit(pid, unit, "done", skipped=True, reason=reason)
+            return {"phase": pid, "unit": unit, "status": "done"}
+    raise OpError(f"unknown unit {unit}", 2)
+
+
+@operation("phase_resume")
+def phase_resume(ws: Workspace, phase: str) -> dict:
+    eng = _engine(ws)
+    pid = _phase(phase)
+    eng.state.set_phase(pid, "pending")
+    return {"phase": pid, "status": "pending"}
+
+
+@operation("release")
+def release(ws: Workspace, wave: int = 1, by: str = "cli-user") -> dict:
+    from .approvals import open_gate
+    eng = _engine(ws)
+    rec = open_gate(eng, f"REL-wave-{wave}", requested_by=by)
+    return rec
+
+
+@operation("notify_prefs")
+def notify_prefs(ws: Workspace, webhook: bool | None = None, digest: str | None = None) -> dict:
+    from .notify import load_prefs, save_prefs
+    prefs = load_prefs(ws)
+    if webhook is not None:
+        prefs["webhook"] = webhook
+    if digest is not None:
+        prefs["digest"] = digest
+    return save_prefs(ws, prefs)
+
+
+@operation("specs_render")
+def specs_render(ws: Workspace) -> dict:
+    from .specs import render_all
+    return {"written": render_all(ws)}
+
+
+@operation("search")
+def search(ws: Workspace, query: str) -> dict:
+    from .vectors import search as vsearch
+    return {"hits": vsearch(ws, query)}
+
+
+def _readiness_path(ws: Workspace):
+    for rel in ("parity/readiness/manifest.yaml", "readiness/manifest.yaml"):
+        path = ws.root / rel
+        if path.exists():
+            return path, rel
+    return ws.root / "parity" / "readiness" / "manifest.yaml", "parity/readiness/manifest.yaml"
+
+
+@operation("readiness")
+def readiness(ws: Workspace, mine: bool = False, roles: list[str] | None = None) -> dict:
+    from .util import read_yaml
+    path, rel = _readiness_path(ws)
+    data = read_yaml(path, {}) if path.exists() else {}
+    items = (data or {}).get("items") or []
+    if mine and roles and "environment-owner" not in roles and "delivery-engineer" not in roles:
+        items = []
+    provided = ws.root / "readiness" / "provided"
+    for item in items:
+        rec = provided / f"{item.get('id')}.yaml"
+        if rec.exists():
+            item = {**item, **(read_yaml(rec, {}) or {})}
+    return {"items": items, "path": rel}
+
+
+@operation("readiness_provide")
+def readiness_provide(ws: Workspace, item_id: str, fields: dict | None = None, from_vault: str | None = None,
+                      by: str = "cli-user") -> dict:
+    from .util import now_iso, write_yaml
+    if from_vault and not str(from_vault).startswith("vault://"):
+        raise OpError("secrets must be referenced with --from-vault vault://...", 2)
+    listed = {i.get("id"): i for i in readiness(ws)["items"]}
+    if item_id not in listed:
+        raise OpError(f"unknown readiness item {item_id}", 2)
+    rec = {"id": item_id, "status": "provided", "fields": {k: v for k, v in (fields or {}).items() if k != "secret"},
+           "secret_ref": from_vault, "provided_by": by, "provided_at": now_iso()}
+    dest = ws.root / "readiness" / "provided"
+    dest.mkdir(parents=True, exist_ok=True)
+    write_yaml(dest / f"{item_id}.yaml", rec)
+    eng = _engine(ws)
+    eng.ledger.emit("human.provide", unit=item_id, actor=_actor(by, "cli", "environment-owner"),
+                    summary=f"{item_id} provided", refs=[item_id])
+    return rec
+
+
+@operation("readiness_verify")
+def readiness_verify(ws: Workspace) -> dict:
+    items = readiness(ws)["items"]
+    failed = []
+    for item in items:
+        status = item.get("status")
+        provided = (ws.root / "readiness" / "provided" / f"{item.get('id')}.yaml").exists()
+        if status not in ("ready", "provided", "requested") and not provided:
+            failed.append(item.get("id"))
+        if status == "requested" and not provided and (item.get("resolution") or {}).get("method") == "human":
+            failed.append(item.get("id"))
+    return {"ok": not failed, "failed": failed, "checked": len(items)}
+
+
+@operation("questions")
+def questions_list(ws: Workspace, mine: bool = False, roles: list[str] | None = None, pack: str | None = None) -> dict:
+    from .questions import load_final
+    qs = load_final(_engine(ws))["questions"]
+    if pack:
+        qs = [q for q in qs if q.get("pack") == pack]
+    if mine and roles:
+        sme = {r.split(":", 1)[1] for r in roles if r.startswith("sme:")}
+        if sme and "delivery-engineer" not in roles:
+            qs = [q for q in qs if q.get("sme_role", "business") in sme]
+    return {"questions": qs, "pack": str(ws.root / "questions" / "packs" / "pack-001.md")}
+
+
+@operation("question_show")
+def question_show(ws: Workspace, qid: str) -> dict:
+    return show(ws, qid)
+
+
+@operation("question_assign")
+def question_assign(ws: Workspace, qid: str, to: str, by: str = "cli-user") -> dict:
+    from .questions import FINAL, load_final, write_pack
+    from .util import write_yaml
+    eng = _engine(ws)
+    data = load_final(eng)
+    q = next((x for x in data["questions"] if x["id"] == qid), None)
+    if not q:
+        raise OpError(f"unknown question {qid}", 2)
+    q["assigned_to"] = to
+    write_yaml(eng.ws.root / FINAL, data)
+    write_pack(eng, data)
+    eng.ledger.emit("human.assign", unit=qid, actor=_actor(by, "cli", "delivery-engineer"),
+                    summary=f"{qid} assigned to {to}", refs=[qid])
+    return {"id": qid, "assigned_to": to}
+
+
+def _pack_meta_path(ws: Workspace):
+    return ws.root / "questions" / "packs" / "pack-001.yaml"
+
+
+@operation("pack_send")
+def pack_send(ws: Workspace, pack: str = "pack-001", by: str = "cli-user") -> dict:
+    from .util import now_iso, read_yaml, write_yaml
+    meta = read_yaml(_pack_meta_path(ws), {}) or {}
+    meta.update({"id": pack, "status": "sent", "sent_by": by, "sent_at": now_iso(),
+                 "deadline_days": meta.get("deadline_days") or 5})
+    _pack_meta_path(ws).parent.mkdir(parents=True, exist_ok=True)
+    write_yaml(_pack_meta_path(ws), meta)
+    eng = _engine(ws)
+    eng.ledger.emit("human.pack_send", unit=pack, actor=_actor(by), summary=f"{pack} sent")
+    from .notify import emit
+    emit(eng, f"question pack {pack} sent")
+    return meta
+
+
+@operation("pack_deadline")
+def pack_deadline(ws: Workspace, pack: str = "pack-001", extend: str = "3d") -> dict:
+    from .util import read_yaml, write_yaml
+    days = int("".join(ch for ch in extend if ch.isdigit()) or "3")
+    meta = read_yaml(_pack_meta_path(ws), {}) or {"id": pack}
+    meta["deadline_days"] = int(meta.get("deadline_days") or 5) + days
+    write_yaml(_pack_meta_path(ws), meta)
+    return meta
+
+
+@operation("pack_status")
+def pack_status(ws: Workspace, pack: str = "pack-001") -> dict:
+    from .questions import load_final
+    from .util import read_yaml
+    qs = [q for q in load_final(_engine(ws))["questions"] if q.get("pack") == pack or q.get("status") == "in-pack"]
+    pending = [q["id"] for q in qs if not q.get("answer")]
+    meta = read_yaml(_pack_meta_path(ws), {}) or {}
+    return {"pack": pack, "total": len(qs), "pending": pending, "status": meta.get("status") or "draft",
+            "deadline_days": meta.get("deadline_days")}
+
+
+@operation("pack_export")
+def pack_export(ws: Workspace, pack: str = "pack-001") -> dict:
+    path = ws.root / "questions" / "packs" / f"{pack}.md"
+    if not path.exists():
+        raise OpError(f"no pack file for {pack}", 2)
+    return {"pack": pack, "path": ws.rel(path), "text": path.read_text(encoding="utf-8")}
+
+
+@operation("approvals")
+def approvals_list(ws: Workspace, mine: bool = False, roles: list[str] | None = None) -> dict:
+    from .approvals import list_approvals
+    recs = list_approvals(_engine(ws))
+    if mine and roles and "delivery-engineer" not in roles and "viewer" not in (roles or []):
+        recs = [r for r in recs if r.get("role") in roles]
+    elif mine and roles:
+        recs = [r for r in recs if r.get("status") == "pending" and (r.get("role") in roles or "delivery-engineer" in roles)]
+    return {"approvals": recs}
+
+
+@operation("approval_show")
+def approval_show(ws: Workspace, gate_id: str) -> dict:
+    return show(ws, gate_id)
+
+
+@operation("cancel")
+def cancel(ws: Workspace, run_id: str) -> dict:
+    eng = _engine(ws)
+    run = ws.runs_dir / run_id
+    if not run.is_dir():
+        raise OpError(f"unknown run {run_id}", 2)
+    (run / "CANCEL").write_text("cancel\n", encoding="utf-8")
+    eng.ledger.emit("run.status", status="cancelled", summary=f"{run_id} cancel requested",
+                    runtime={"run_id": run_id})
+    return {"run": run_id, "cancelled": True}
+
+
+@operation("rerun")
+def rerun(ws: Workspace, unit: str, from_phase: str | None = None) -> dict:
+    eng = _engine(ws)
+    phase = from_phase
+    if not phase:
+        for pid, _, _ in PHASES:
+            if unit in eng.state.units(pid):
+                phase = pid
+                break
+    if not phase:
+        raise OpError(f"unknown unit {unit}", 2)
+    return retry(ws, phase, unit)
+
+
+@operation("incident_file")
+def incident_file(ws: Workspace, incident_id: str, title: str, feature: str | None = None,
+                  steps: list | None = None) -> dict:
+    from .util import write_yaml
+    folder = ws.root / "incidents"
+    folder.mkdir(parents=True, exist_ok=True)
+    rec = {"id": incident_id, "title": title, "feature": feature, "steps": steps or []}
+    write_yaml(folder / f"{incident_id}.yaml", rec)
+    return rec
+
+
+@operation("graph")
+def graph_summary(ws: Workspace) -> dict:
+    from .graphstore import summary
+    return summary(ws)
+
+
+@operation("graph_node")
+def graph_node(ws: Workspace, node_id: str) -> dict:
+    from .graphstore import neighbors
+    return neighbors(ws, node_id)
+
+
+@operation("harvest")
+def harvest(ws: Workspace) -> dict:
+    from .harvest.graph import build_graph
+    from .graphstore import attach_datadog
+    from .csm import seed_inventory
+    from .phases.common import graph_path, repo_ids
+    eng = _engine(ws)
+    repos = repo_ids(eng)
+    summaries = [build_graph(r, ws.source_dir(r), graph_path(ws, r)) for r in repos]
+    obs = attach_datadog(ws)
+    seed = seed_inventory(ws, repos)
+    return {"repos": summaries, "datadog": obs, "csm_features": len(seed.get("features") or [])}
+
+
+@operation("ingest")
+def ingest(ws: Workspace, kind: str = "datadog") -> dict:
+    if kind != "datadog":
+        raise OpError(f"unknown connector '{kind}' (supported: datadog)", 2)
+    from .connectors.datadog import harvest_datadog
+    from .graphstore import attach_datadog
+    items = [i for i in (_engine(ws).cfg.get("sources.observability") or []) if isinstance(i, dict) and i.get("kind") == "datadog"]
+    if not items:
+        raise OpError("no sources.observability entry with kind: datadog", 2)
+    dest = ws.evidence / "raw" / "datadog"
+    info = harvest_datadog(items[0], dest)
+    info["graph"] = attach_datadog(ws)
+    return info
+
+
+@operation("csm_build")
+def csm_build(ws: Workspace) -> dict:
+    from .csm import build
+    return build(ws)
+
+
+@operation("stack_generate")
+def stack_generate(ws: Workspace, name: str = "target") -> dict:
+    from .stacks import generate
+    return generate(ws, name)
+
+
+@operation("parity_replay")
+def parity_replay(ws: Workspace, group: str, legacy_url: str, target_url: str) -> dict:
+    from .parity import load_scenarios, load_tokens, replay_against
+    scs = load_scenarios(ws.root, group)
+    if not scs:
+        raise OpError(f"no scenarios in parity/scenarios/{group}.yaml", 2)
+    return replay_against(legacy_url, target_url, scs, load_tokens(ws.root))
+
+
+questions = questions_list
+approvals = approvals_list

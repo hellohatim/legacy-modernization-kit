@@ -11,11 +11,17 @@ class Ledger:
     def __init__(self, backend: WorkflowBackend, engagement: str):
         self.backend = backend
         self.engagement = engagement
+        self.on_needs_human = None
 
     def emit(self, type: str, **fields: Any) -> dict:
         event = {"ts": now_iso(), "engagement": self.engagement, "type": type}
         event.update({k: v for k, v in fields.items() if v is not None})
         self.backend.append_event(event)
+        if event.get("needs_human") and self.on_needs_human:
+            try:
+                self.on_needs_human(event)
+            except Exception:
+                pass
         return event
 
     def read(self, start: int = 0) -> Iterator[dict]:

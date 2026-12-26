@@ -263,3 +263,17 @@ def masked_sensitive(sc: dict) -> list[str]:
 
 def record(base_url: str, scenarios: list[dict], tokens: dict) -> dict[str, dict]:
     return {sc["id"]: normalize(call(base_url, sc, tokens), sc.get("ignore") or []) for sc in scenarios}
+
+
+def replay_against(legacy_url: str, target_url: str, scenarios: list[dict], tokens: dict | None = None) -> dict:
+    """Record each scenario on legacy, replay it on the target, and return a parity report."""
+    tokens = tokens or {}
+    oracle = record(legacy_url, scenarios, tokens)
+    results, passed = [], 0
+    for sc in scenarios:
+        actual = normalize(call(target_url, sc, tokens), sc.get("ignore") or [])
+        diffs = compare(sc, oracle[sc["id"]], actual)
+        passed += not diffs
+        results.append({"id": sc["id"], "diffs": diffs, "legacy": oracle[sc["id"]], "target": actual})
+    return {"scenarios": len(scenarios), "passed": passed, "failed": len(scenarios) - passed,
+            "score": (passed / len(scenarios)) if scenarios else 1.0, "results": results}

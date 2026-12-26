@@ -15,11 +15,19 @@ from .workspace import Workspace, WorkspaceError
 # CLI command -> the operations it calls; tests check that every operation is reachable from the CLI.
 COMMAND_OPS = {
     "init": ["init"], "doctor": ["doctor", "doctor_smoke"], "run": ["run"], "stop": ["stop"], "status": ["status"], "watch": ["events"],
-    "logs": ["logs"], "questions": ["questions"], "answer": ["answer"], "retry": ["retry"], "reopen": ["reopen"],
+    "logs": ["logs"], "questions": ["questions", "question_show", "question_assign", "pack_send", "pack_deadline", "pack_status", "pack_export"],
+    "answer": ["answer"], "retry": ["retry"], "reopen": ["reopen"],
     "e2e": ["e2e_prod_setup", "e2e_run"], "env": ["env"],
-    "inbox": ["inbox"], "show": ["show"], "approvals": ["approvals"], "approve": ["approve"], "reject": ["reject"],
+    "inbox": ["inbox"], "show": ["show"], "approvals": ["approvals", "approval_show"], "approve": ["approve"], "reject": ["reject"],
     "budget": ["budget", "budget_set"], "migrate": ["migrate"],
     "login": [], "logout": [], "context": [],
+    "pause": ["pause"], "resume": ["resume"], "units": ["units"], "unit": ["unit_resume", "unit_skip"],
+    "phase": ["phase_resume"], "release": ["release"], "notify": ["notify_prefs"],
+    "specs": ["specs_render"], "search": ["search"],
+    "readiness": ["readiness", "readiness_provide", "readiness_verify"],
+    "cancel": ["cancel"], "rerun": ["rerun"], "incident": ["incident_file"], "mcp": [],
+    "graph": ["graph", "graph_node"], "harvest": ["harvest"], "ingest": ["ingest"],
+    "csm": ["csm_build"], "stack": ["stack_generate"], "parity": ["parity_replay"],
 }
 
 
@@ -216,8 +224,23 @@ def cmd_logs(args) -> int:
 
 # ------------------------------------------------------------------------------------------------- questions
 def cmd_questions(args) -> int:
+    action = getattr(args, "action", None) or "list"
+    if action == "show":
+        return cmd_show(argparse.Namespace(workspace=getattr(args, "workspace", None), id=args.target))
+    if action == "assign":
+        return _print_op(ops.question_assign(_ws(args), args.target, args.to, args.by))
+    if action == "send":
+        return _print_op(ops.pack_send(_ws(args), args.pack or "pack-001", args.by))
+    if action == "deadline":
+        return _print_op(ops.pack_deadline(_ws(args), args.pack or args.target or "pack-001", args.extend))
+    if action == "status":
+        return _print_op(ops.pack_status(_ws(args), args.pack or args.target or "pack-001"))
+    if action == "export":
+        res = ops.pack_export(_ws(args), args.pack or args.target or "pack-001")
+        print(res["text"])
+        return 0
     client = None if _local_workspace(args) else _remote()
-    res = client.questions() if client else ops.questions(_ws(args))
+    res = client.questions() if client else ops.questions(_ws(args), mine=args.mine, pack=args.pack)
     if not res["questions"]:
         print("no questions yet (run P4)")
         return 0
@@ -321,8 +344,10 @@ def cmd_show(args) -> int:
 
 
 def cmd_approvals(args) -> int:
+    if getattr(args, "action", "list") == "show":
+        return cmd_show(argparse.Namespace(workspace=getattr(args, "workspace", None), id=args.gate))
     client = None if _local_workspace(args) else _remote()
-    res = client.approvals() if client else ops.approvals(_ws(args))
+    res = client.approvals() if client else ops.approvals(_ws(args), mine=getattr(args, "mine", False))
     if not res["approvals"]:
         print("no approvals")
         return 0
@@ -413,6 +438,55 @@ def cmd_context(args) -> int:
     return 0
 
 
+def _print_op(res) -> int:
+    print(json.dumps(res, indent=2, ensure_ascii=False) if not isinstance(res, str) else res)
+    return 0
+
+
+def cmd_units(args) -> int:
+    for u in ops.units(_ws(args), args.parked)["units"]:
+        print(f"{u['phase']:<22} {u['id']:<28} {u['status']}")
+    return 0
+
+
+def cmd_unit(args) -> int:
+    if args.action == "resume":
+        return _print_op(ops.unit_resume(_ws(args), args.unit))
+    return _print_op(ops.unit_skip(_ws(args), args.unit, args.reason))
+
+
+def cmd_notify(args) -> int:
+    webhook = None if not args.webhook else args.webhook == "on"
+    return _print_op(ops.notify_prefs(_ws(args), webhook, args.digest))
+
+
+def cmd_search(args) -> int:
+    for hit in ops.search(_ws(args), args.query)["hits"]:
+        print(f"{hit['path']}: {hit['snippet']}")
+    return 0
+
+
+def cmd_readiness(args) -> int:
+    if args.action == "provide":
+        return _print_op(ops.readiness_provide(_ws(args), args.item, from_vault=args.from_vault, by=args.by))
+    if args.action == "verify":
+        res = ops.readiness_verify(_ws(args))
+        _print_op(res)
+        return 0 if res["ok"] else 1
+    items = ops.readiness(_ws(args), mine=args.mine)["items"]
+    if not items:
+        print("no readiness items")
+        return 0
+    for item in items:
+        print(f"{item.get('id', ''):<10} {item.get('status', ''):<12} {item.get('category', '')}")
+    return 0
+
+
+def cmd_mcp(args) -> int:
+    from .mcp_server import main as mcp_main
+    return mcp_main()
+
+
 # ------------------------------------------------------------------------------------------------- main
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="lmk", description="Legacy Modernization Kit - local mode")
@@ -424,8 +498,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("app_path")
     s.add_argument("--workspace-dir", help="where to create it (default: ~/lmk-workspaces/<name>)")
     s.add_argument("--name"); s.add_argument("--repo-id")
-    s.add_argument("--runtime", default="copilot", choices=["copilot", "codex", "claude", "manual"])
-    s.add_argument("--critic", default="codex", choices=["copilot", "codex", "claude", "manual"])
+    s.add_argument("--runtime", default="copilot",
+                   choices=["copilot", "copilot-sdk", "codex", "claude", "claude-agent-sdk", "manual"])
+    s.add_argument("--critic", default="codex",
+                   choices=["copilot", "copilot-sdk", "codex", "claude", "claude-agent-sdk", "manual"])
     s.add_argument("--snapshot", default="head", choices=["head", "working-tree"])
     s.add_argument("--force", action="store_true")
     s.set_defaults(fn=cmd_init)
@@ -434,7 +510,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_doctor)
 
     s = sub.add_parser("run", help="run the pipeline (resumes where it stopped)")
-    s.add_argument("--until", help="stop after this phase (P0, P1, P1b, P2, P3, P4, P5, P6, P7, P8, P9, P11)"); s.add_argument("--only", help="run a single phase")
+    s.add_argument("--until", help="stop after this phase (P0, P1, P1b, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11)"); s.add_argument("--only", help="run a single phase")
     s.add_argument("--detach", action="store_true", help="run in the background"); s.add_argument("--foreground", action="store_true", help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_run)
 
@@ -447,7 +523,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_watch)
     s = sub.add_parser("logs", help="show an agent run's transcript"); s.add_argument("run_id", nargs="?"); s.add_argument("--lines", type=int, default=30)
     s.set_defaults(fn=cmd_logs)
-    s = sub.add_parser("questions", help="list questions"); s.set_defaults(fn=cmd_questions)
+    s = sub.add_parser("questions", help="list questions, show, assign, or manage a pack")
+    s.add_argument("action", nargs="?", default="list",
+                   choices=["list", "show", "assign", "send", "deadline", "status", "export"])
+    s.add_argument("target", nargs="?")
+    s.add_argument("--mine", action="store_true"); s.add_argument("--pack"); s.add_argument("--to")
+    s.add_argument("--extend", default="3d"); s.add_argument("--by", default="cli-user")
+    s.set_defaults(fn=cmd_questions)
     s = sub.add_parser("answer", help="record SME answers")
     s.add_argument("qid", nargs="?"); s.add_argument("--option"); s.add_argument("--comment"); s.add_argument("--by", default="cli-user"); s.add_argument("--file")
     s.set_defaults(fn=cmd_answer)
@@ -467,7 +549,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("inbox", help="items waiting on a person"); s.set_defaults(fn=cmd_inbox)
     s = sub.add_parser("show", help="show one artifact"); s.add_argument("id"); s.set_defaults(fn=cmd_show)
-    s = sub.add_parser("approvals", help="list approval gates"); s.set_defaults(fn=cmd_approvals)
+    s = sub.add_parser("approvals", help="list approval gates"); s.add_argument("action", nargs="?", default="list", choices=["list", "show"])
+    s.add_argument("gate", nargs="?"); s.add_argument("--mine", action="store_true"); s.set_defaults(fn=cmd_approvals)
     s = sub.add_parser("approve", help="approve a gate"); s.add_argument("gate"); s.add_argument("--comment"); s.add_argument("--by", default="cli-user")
     s.set_defaults(fn=cmd_approve)
     s = sub.add_parser("reject", help="reject a gate"); s.add_argument("gate"); s.add_argument("--reason", required=True); s.add_argument("--by", default="cli-user")
@@ -482,6 +565,49 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("login", help="sign in to a Control API with the device-code flow")
     s.add_argument("url"); s.add_argument("--name"); s.set_defaults(fn=cmd_login)
     s = sub.add_parser("logout", help="forget the stored sign-in token"); s.set_defaults(fn=cmd_logout)
+    s = sub.add_parser("pause", help="pause the engagement after the current step"); s.set_defaults(fn=lambda a: _print_op(ops.pause(_ws(a))))
+    s = sub.add_parser("resume", help="clear a pause so the next run continues"); s.set_defaults(fn=lambda a: _print_op(ops.resume(_ws(a))))
+    s = sub.add_parser("units", help="list units"); s.add_argument("--parked", action="store_true"); s.set_defaults(fn=cmd_units)
+    s = sub.add_parser("unit", help="resume or skip one unit")
+    s.add_argument("action", choices=["resume", "skip"]); s.add_argument("unit"); s.add_argument("--reason", default="")
+    s.set_defaults(fn=cmd_unit)
+    s = sub.add_parser("phase", help="resume a halted phase"); s.add_argument("action", choices=["resume"]); s.add_argument("phase")
+    s.set_defaults(fn=lambda a: _print_op(ops.phase_resume(_ws(a), a.phase)))
+    s = sub.add_parser("release", help="request a release approval"); s.add_argument("--wave", type=int, default=1); s.add_argument("--by", default="cli-user")
+    s.set_defaults(fn=lambda a: _print_op(ops.release(_ws(a), a.wave, a.by)))
+    s = sub.add_parser("notify", help="notification preferences"); s.add_argument("action", choices=["prefs"])
+    s.add_argument("--webhook", choices=["on", "off"]); s.add_argument("--digest", default=None)
+    s.set_defaults(fn=cmd_notify)
+    s = sub.add_parser("specs", help="render Spec Kit specs from the model"); s.add_argument("action", choices=["render"])
+    s.set_defaults(fn=lambda a: _print_op(ops.specs_render(_ws(a))))
+    s = sub.add_parser("search", help="search specs and evidence"); s.add_argument("query"); s.set_defaults(fn=cmd_search)
+    s = sub.add_parser("readiness", help="list, provide or verify readiness items")
+    s.add_argument("action", nargs="?", default="list", choices=["list", "provide", "verify"])
+    s.add_argument("item", nargs="?"); s.add_argument("--mine", action="store_true")
+    s.add_argument("--from-vault"); s.add_argument("--by", default="cli-user")
+    s.set_defaults(fn=cmd_readiness)
+    s = sub.add_parser("cancel", help="request cancellation of one agent run"); s.add_argument("run_id")
+    s.set_defaults(fn=lambda a: _print_op(ops.cancel(_ws(a), a.run_id)))
+    s = sub.add_parser("rerun", help="re-run one unit"); s.add_argument("unit"); s.add_argument("--from", dest="from_phase")
+    s.set_defaults(fn=lambda a: _print_op(ops.rerun(_ws(a), a.unit, a.from_phase)))
+    s = sub.add_parser("incident", help="file an incident for P10"); s.add_argument("action", choices=["file"])
+    s.add_argument("incident_id"); s.add_argument("--title", required=True); s.add_argument("--feature")
+    s.set_defaults(fn=lambda a: _print_op(ops.incident_file(_ws(a), a.incident_id, a.title, a.feature)))
+    s = sub.add_parser("mcp", help="serve the MCP query tools on stdio"); s.set_defaults(fn=cmd_mcp)
+    s = sub.add_parser("graph", help="summarise the evidence graph, or show one node")
+    s.add_argument("node", nargs="?"); s.set_defaults(fn=lambda a: _print_op(
+        ops.graph_node(_ws(a), a.node) if a.node else ops.graph_summary(_ws(a))))
+    s = sub.add_parser("harvest", help="rebuild the evidence graph from the P0 snapshots"); s.set_defaults(
+        fn=lambda a: _print_op(ops.harvest(_ws(a))))
+    s = sub.add_parser("ingest", help="pull a connector into the evidence lake"); s.add_argument("kind", default="datadog", nargs="?")
+    s.set_defaults(fn=lambda a: _print_op(ops.ingest(_ws(a), a.kind)))
+    s = sub.add_parser("csm", help="build the canonical spec model from the harvest"); s.add_argument("action", choices=["build"])
+    s.set_defaults(fn=lambda a: _print_op(ops.csm_build(_ws(a))))
+    s = sub.add_parser("stack", help="generate the React/NestJS target skeleton"); s.add_argument("action", choices=["generate"])
+    s.add_argument("--name", default="target"); s.set_defaults(fn=lambda a: _print_op(ops.stack_generate(_ws(a), a.name)))
+    s = sub.add_parser("parity", help="replay a group's golden scenarios from a legacy URL onto a target URL")
+    s.add_argument("group"); s.add_argument("--legacy", required=True); s.add_argument("--target", required=True)
+    s.set_defaults(fn=lambda a: _print_op(ops.parity_replay(_ws(a), a.group, a.legacy, a.target)))
     s = sub.add_parser("context", help="list contexts, or select one")
     c = s.add_subparsers(dest="context_cmd")
     u = c.add_parser("use"); u.add_argument("name")

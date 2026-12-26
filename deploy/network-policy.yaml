@@ -1,0 +1,20 @@
+# Standalone copies of the Helm network policies, for clusters installed without Helm.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: lmk-worker-egress
+  namespace: lmk
+spec:
+  podSelector:
+    matchLabels:
+      app: lmk-worker
+  policyTypes: ["Egress"]
+  egress:
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - ports:
+        - protocol: TCP
+          port: 443

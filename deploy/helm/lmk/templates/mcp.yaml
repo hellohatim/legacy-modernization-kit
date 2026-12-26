@@ -1,0 +1,25 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lmk-mcp
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: lmk-mcp }
+  template:
+    metadata:
+      labels: { app: lmk-mcp }
+    spec:
+      containers:
+        - name: mcp
+          image: {{ .Values.image.controlPlane }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["python", "-m", "lmk.mcp_server"]
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+              readOnly: true
+      volumes:
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: {{ .Values.workspace.claimName }}

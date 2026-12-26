@@ -48,6 +48,7 @@ parity** — with the smallest possible amount of human (SME) time.
 | 15 | [Agent Runtimes & Progress](docs/15-agent-runtimes-and-progress.md) | Runtime adapters (Cursor, Claude, OpenAI, Codex, Copilot), background execution, how users follow the workflow |
 | 16 | [Local Mode](docs/16-local-mode.md) | **Runnable today**: the `lmk` CLI driving Copilot/Codex/Claude CLIs from intake and discovery through characterization, browser flows, design, build and parity for a slice of the app, with critique loops |
 | 17 | [Human Interfaces](docs/17-human-interfaces.md) | Web console and `lmk` CLI parity for operators, SMEs, environment owners and approvers; roles, sign-in, exposure, audit |
+| 18 | [Java Struts + Angular e2e](docs/18-e2e-java-angular.md) | Run the kit on a Struts/JSP + legacy Angular estate, target React/NestJS, and e2e-test the path |
 
 ## Scaffold
 
@@ -70,11 +71,11 @@ lmk doctor --smoke                           # checks git + Copilot/Codex/Claude
 lmk run --until P1 --detach && lmk watch     # intake + discovery with critique loops, background, live progress
 ```
 
-Today this covers P0–P9 and P11 for a configured slice of a TypeScript/Next.js/Prisma app, with critique loops: discovery,
-golden scenarios and browser flows recorded against legacy, design, the question pack, parity-driven builds and a final parity
-report. P9 writes a go/no-go report instead of deploying, and P10 is not built yet. Details, safety model and limits:
-[16](docs/16-local-mode.md). Self-hosted and SaaS mode (Control API, web console, Kubernetes workers) are design only; see the
-[roadmap](docs/11-roadmap.md). The commands below are the target design.
+Today this covers P0–P11 for a configured slice of a TypeScript/Next.js/Prisma app, with critique loops: discovery,
+golden scenarios and browser flows recorded against legacy, design, the question pack, parity-driven builds, a final parity
+report, incident-to-scenario operate, and a retrospective. P9 writes a go/no-go report instead of deploying. Details, safety
+model and limits: [16](docs/16-local-mode.md). Self-hosted mode (Postgres, Control API, console, `k8s-job` workers) is on the
+`self-hosted` branch; see the [roadmap](docs/11-roadmap.md) and [14](docs/14-hosting-and-deployment.md).
 
 ## Quick start (target CLI experience)
 
@@ -97,3 +98,8 @@ lmk inbox                                    # what is waiting on me
 lmk answer Q-017 --option add-senior-tier    # SME answers one question
 lmk approve REL-wave-1 --comment "go"        # release approver signs off wave 1
 ```
+
+## License
+
+This repository is released under the MIT License. See [LICENSE](LICENSE).
+

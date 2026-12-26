@@ -32,7 +32,8 @@ MAX_BYTES = 400_000
 
 LANG = {".ts": "typescript", ".tsx": "typescript", ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript",
         ".cjs": "javascript", ".json": "json", ".md": "markdown", ".sql": "sql", ".prisma": "prisma", ".css": "css",
-        ".html": "html", ".yml": "yaml", ".yaml": "yaml", ".toml": "toml", ".xml": "xml", ".py": "python",
+        ".html": "html", ".jsp": "jsp", ".jspx": "jsp", ".yml": "yaml", ".yaml": "yaml", ".toml": "toml", ".xml": "xml",
+        ".properties": "properties", ".py": "python",
         ".java": "java", ".cs": "csharp", ".vb": "vb", ".frm": "vb6", ".bas": "vb6", ".cls": "vb6", ".vbp": "vb6",
         ".php": "php", ".rb": "ruby", ".go": "go", ".sh": "shell", ".ps1": "powershell", ".txt": "text"}
 

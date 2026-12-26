@@ -28,4 +28,33 @@ def run(eng: Engine) -> None:
         eng.unit_done(P0, unit, summary=f"{t['files']} files / {t['lines']:,} lines snapshotted, {t['excluded']} excluded, {t['redactions']} redactions",
                       commit=m.get("commit"), mode=m["mode"], files=t["files"], lines=t["lines"])
     atomic_write_text(ws.reports_dir / "estate-sizing.md", estate_sizing_markdown(manifests))
+    _observability(eng)
     eng.checkpoint("P0 intake: source snapshot")
+
+
+def _observability(eng: Engine) -> None:
+    """Pull configured observability sources (Datadog today) into evidence/raw so P1 can attach them to the graph."""
+    items = eng.cfg.get("sources.observability", []) or []
+    for item in items:
+        if not isinstance(item, dict) or item.get("kind") != "datadog":
+            continue
+        unit = "datadog"
+        if eng.state.unit(P0, unit).get("status") == "done":
+            continue
+        eng.unit_started(P0, unit)
+        from pathlib import Path
+        from ..connectors.datadog import harvest_datadog
+        dest = eng.ws.evidence / "raw" / "datadog"
+        item = dict(item)
+        fx = item.get("fixture")
+        if fx and not Path(str(fx)).is_absolute():
+            cand = eng.ws.root / str(fx)
+            item["fixture"] = str(cand if cand.exists() else Path(str(fx)))
+        try:
+            info = harvest_datadog(item, dest)
+        except Exception as exc:
+            eng.unit_done(P0, unit, summary=f"Datadog harvest skipped: {exc}")
+            continue
+        write_json(eng.ws.reports_dir / "datadog-harvest.json", info)
+        eng.unit_done(P0, unit, summary=f"Datadog: {info['services']} services, {info['monitors']} monitors, {info['traces']} traces",
+                      **{k: info[k] for k in ("services", "monitors", "traces")})

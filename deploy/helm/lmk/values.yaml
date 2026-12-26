@@ -1,0 +1,23 @@
+image:
+  controlPlane: lmk-control-plane:local
+  worker: lmk-worker:local
+  pullPolicy: IfNotPresent
+workspace:
+  claimName: lmk-workspace
+engagement: engagement
+postgres:
+  existingSecret: lmk-state
+  key: dsn
+oidc:
+  issuer: ""
+  audience: lmk
+  clientId: lmk-cli
+ingress:
+  enabled: true
+  host: lmk.acme.internal
+  className: nginx
+worker:
+  replicas: 0
+egress:
+  modelEndpointCidr: 10.0.0.0/8
+  gitCidr: 10.0.0.0/8

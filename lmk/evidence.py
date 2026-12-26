@@ -38,7 +38,7 @@ def classify_path(path: str) -> str:
     p = path.replace("\\", "/")
     if _TEST_RE.search(p):
         return "test"
-    if p.endswith(".prisma") or p.endswith(".sql") or "/migrations/" in p:
+    if p.endswith((".prisma", ".sql", ".xml")) or "/migrations/" in p or p.endswith("web.xml"):
         return "schema"
     if p.lower().endswith((".md", ".mdx", ".txt", ".rst")) or p.startswith("docs/"):
         return "doc"

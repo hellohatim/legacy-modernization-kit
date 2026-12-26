@@ -1,0 +1,4 @@
+[
+  {"name": "loan-web", "host_name": "loan-web-1"},
+  {"name": "loan-batch", "host_name": "loan-batch-1"}
+]
